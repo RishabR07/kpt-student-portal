@@ -35,24 +35,59 @@ const Login = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    console.log("Form submitted - isSignUp:", isSignUp, "email:", email);
+    
+    if (!email || !password) {
+      console.warn("Missing email or password");
+      toast({ title: "Error", description: "Please fill in all fields", variant: "destructive" });
+      return;
+    }
+
     setIsLoading(true);
 
-    if (isSignUp) {
-      const { error } = await signup(email, password, name, selectedRole, department);
-      if (error) {
-        toast({ title: "Sign up failed", description: error, variant: "destructive" });
+    try {
+      if (isSignUp) {
+        if (!name) {
+          toast({ title: "Error", description: "Please enter your name", variant: "destructive" });
+          setIsLoading(false);
+          return;
+        }
+        
+        console.log("Calling signup...");
+        const { error } = await signup(email, password, name, selectedRole, department);
+        if (error) {
+          console.error("Signup error response:", error);
+          toast({ title: "Sign up failed", description: error, variant: "destructive" });
+        } else {
+          console.log("Signup successful");
+          toast({ title: "Account created!", description: "You can now sign in.", variant: "default" });
+          setIsSignUp(false);
+          setEmail("");
+          setPassword("");
+          setName("");
+          setDepartment("");
+        }
       } else {
-        toast({ title: "Account created!", description: "You can now sign in." });
-        setIsSignUp(false);
+        console.log("Calling login...");
+        const { error } = await login(email, password);
+        if (error) {
+          console.error("Login error response:", error);
+          toast({ title: "Sign in failed", description: error, variant: "destructive" });
+        } else {
+          console.log("Login successful - waiting for auth state update");
+          // Navigation handled by auth state change
+        }
       }
-    } else {
-      const { error } = await login(email, password);
-      if (error) {
-        toast({ title: "Sign in failed", description: error, variant: "destructive" });
-      }
-      // Navigation handled by auth state change
+    } catch (err) {
+      console.error("Form submission error:", err);
+      toast({ 
+        title: "Error", 
+        description: err instanceof Error ? err.message : "An unexpected error occurred", 
+        variant: "destructive" 
+      });
+    } finally {
+      setIsLoading(false);
     }
-    setIsLoading(false);
   };
 
   return (

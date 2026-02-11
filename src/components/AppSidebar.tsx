@@ -2,7 +2,8 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useLocation } from "react-router-dom";
 import {
   LayoutDashboard, Users, ClipboardList, BarChart3, Settings, BookOpen,
-  UserCheck, FileText, Megaphone, GraduationCap, Calendar, Award
+  UserCheck, FileText, Megaphone, GraduationCap, Calendar, Award, Calendar as CalendarIcon,
+  Users2
 } from "lucide-react";
 import { NavLink } from "@/components/NavLink";
 import {
@@ -12,23 +13,28 @@ import {
 
 const adminNav = [
   { title: "Dashboard", url: "/admin", icon: LayoutDashboard },
-  { title: "User Management", url: "/admin/users", icon: Users },
-  { title: "Attendance Reports", url: "/admin/attendance", icon: ClipboardList },
+  { title: "Users", url: "/admin/users", icon: Users },
+  { title: "Attendance", url: "/admin/attendance", icon: ClipboardList },
+  { title: "Events", url: "/admin/events", icon: CalendarIcon },
+  { title: "Announcements", url: "/admin/announcements", icon: Megaphone },
   { title: "Analytics", url: "/admin/analytics", icon: BarChart3 },
 ];
 
 const teacherNav = [
   { title: "Dashboard", url: "/teacher", icon: LayoutDashboard },
-  { title: "My Subjects", url: "/teacher/subjects", icon: BookOpen },
-  { title: "Mark Attendance", url: "/teacher/attendance", icon: UserCheck },
-  { title: "Enter Marks", url: "/teacher/marks", icon: FileText },
+  { title: "Subjects", url: "/teacher/subjects", icon: BookOpen },
+  { title: "Enrollments", url: "/teacher/enrollments", icon: Users2 },
+  { title: "Marks", url: "/teacher/marks", icon: FileText },
+  { title: "Attendance", url: "/teacher/attendance", icon: UserCheck },
+  { title: "Events", url: "/teacher/events", icon: CalendarIcon },
   { title: "Announcements", url: "/teacher/announcements", icon: Megaphone },
 ];
 
 const studentNav = [
   { title: "Dashboard", url: "/student", icon: LayoutDashboard },
-  { title: "My Attendance", url: "/student/attendance", icon: Calendar },
-  { title: "My Marks", url: "/student/marks", icon: Award },
+  { title: "Marks", url: "/student/marks", icon: Award },
+  { title: "Attendance", url: "/student/attendance", icon: Calendar },
+  { title: "Events", url: "/student/events", icon: CalendarIcon },
   { title: "Announcements", url: "/student/announcements", icon: Megaphone },
 ];
 
@@ -44,8 +50,8 @@ const AppSidebar = () => {
         <div className="flex items-center gap-2">
           <GraduationCap className="h-7 w-7 text-sidebar-primary" />
           <div>
-            <h2 className="font-bold text-sm text-sidebar-foreground">KPT Portal</h2>
-            <p className="text-[10px] text-sidebar-muted">Academic Management</p>
+            <h2 className="font-bold text-sm text-sidebar-foreground">KPT Student Portal</h2>
+            <p className="text-[10px] text-sidebar-muted">Academic Management System</p>
           </div>
         </div>
       </div>

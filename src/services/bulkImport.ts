@@ -98,7 +98,7 @@ export async function bulkImportUsersProfilesOnly(users: CSVUserRecord[]): Promi
 
     try {
       // Fetch the auth user by email (user must already exist in auth)
-      const { data: authUsers, error: fetchError } = await supabase.auth.admin.listUsers();
+      const { data: authUsers, error: fetchError } = await supabase.auth.admin.listUsers() as any;
 
       if (fetchError) {
         result.failed++;

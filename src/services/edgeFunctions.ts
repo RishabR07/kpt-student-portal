@@ -1,4 +1,4 @@
-import { supabase } from "@/lib/supabase";
+import { supabase, SUPABASE_URL, getAccessToken } from "@/lib/supabase";
 
 interface BulkCreateUsersPayload {
   users: Array<{
@@ -12,22 +12,15 @@ interface BulkCreateUsersPayload {
   }>;
 }
 
-/**
- * Call the bulk-create-users edge function
- * This bypasses RLS by using the service role
- */
 export async function callBulkCreateUsersFunction(payload: BulkCreateUsersPayload) {
   try {
-    const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-    const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
-
     const response = await fetch(
-      `${supabaseUrl}/functions/v1/bulk-create-users`,
+      `${SUPABASE_URL}/functions/v1/bulk-create-users`,
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${anonKey}`,
+          'Authorization': `Bearer ${await getAccessToken()}`,
         },
         body: JSON.stringify(payload),
       }
@@ -39,10 +32,7 @@ export async function callBulkCreateUsersFunction(payload: BulkCreateUsersPayloa
     }
 
     const result = await response.json();
-    return {
-      success: true,
-      data: result,
-    };
+    return { success: true, data: result };
   } catch (error) {
     console.error('Edge function error:', error);
     return {
@@ -52,9 +42,6 @@ export async function callBulkCreateUsersFunction(payload: BulkCreateUsersPayloa
   }
 }
 
-/**
- * Call bulk-import-students edge function
- */
 export async function callBulkImportStudentsFunction(students: Array<{
   email: string;
   name: string;
@@ -65,12 +52,12 @@ export async function callBulkImportStudentsFunction(students: Array<{
 }>) {
   try {
     const response = await fetch(
-      `${supabase.supabaseUrl}/functions/v1/bulk-import-students`,
+      `${SUPABASE_URL}/functions/v1/bulk-import-students`,
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${supabase.auth.session?.access_token || 'anonymous'}`,
+          'Authorization': `Bearer ${await getAccessToken()}`,
         },
         body: JSON.stringify({ students }),
       }
@@ -83,9 +70,6 @@ export async function callBulkImportStudentsFunction(students: Array<{
   }
 }
 
-/**
- * Call bulk-import-marks edge function
- */
 export async function callBulkImportMarksFunction(marks: Array<{
   studentEmail: string;
   subjectCode: string;
@@ -97,12 +81,12 @@ export async function callBulkImportMarksFunction(marks: Array<{
 }>) {
   try {
     const response = await fetch(
-      `${supabase.supabaseUrl}/functions/v1/bulk-import-marks`,
+      `${SUPABASE_URL}/functions/v1/bulk-import-marks`,
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${supabase.auth.session?.access_token || 'anonymous'}`,
+          'Authorization': `Bearer ${await getAccessToken()}`,
         },
         body: JSON.stringify({ marks }),
       }
@@ -115,18 +99,15 @@ export async function callBulkImportMarksFunction(marks: Array<{
   }
 }
 
-/**
- * Call delete-user edge function
- */
 export async function callDeleteUserFunction(userId: string) {
   try {
     const response = await fetch(
-      `${supabase.supabaseUrl}/functions/v1/delete-user`,
+      `${SUPABASE_URL}/functions/v1/delete-user`,
       {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${supabase.auth.session?.access_token || 'anonymous'}`,
+          'Authorization': `Bearer ${await getAccessToken()}`,
         },
         body: JSON.stringify({ userId }),
       }
@@ -139,18 +120,15 @@ export async function callDeleteUserFunction(userId: string) {
   }
 }
 
-/**
- * Call reset-user-password edge function
- */
 export async function callResetPasswordFunction(userId: string, newPassword: string) {
   try {
     const response = await fetch(
-      `${supabase.supabaseUrl}/functions/v1/reset-user-password`,
+      `${SUPABASE_URL}/functions/v1/reset-user-password`,
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${supabase.auth.session?.access_token || 'anonymous'}`,
+          'Authorization': `Bearer ${await getAccessToken()}`,
         },
         body: JSON.stringify({ userId, newPassword }),
       }

@@ -162,7 +162,7 @@ export async function bulkEnrollStudents(
           .from("profiles")
           .select("id")
           .eq("email", enrollment.studentEmail)
-          .single();
+          .maybeSingle();
 
         if (!studentProfile) {
           result.failed++;
@@ -180,7 +180,7 @@ export async function bulkEnrollStudents(
           .from("students")
           .select("id")
           .eq("user_id", studentProfile.id)
-          .single();
+          .maybeSingle();
 
         if (!studentRecord) {
           result.failed++;
@@ -198,7 +198,7 @@ export async function bulkEnrollStudents(
           .from("teachers")
           .select("id")
           .eq("user_id", session.user.id)
-          .single();
+          .maybeSingle();
 
         if (!teacherData) {
           result.failed++;
@@ -217,7 +217,7 @@ export async function bulkEnrollStudents(
           .select("id")
           .eq("code", enrollment.subjectCode)
           .eq("teacher_id", teacherData.id)
-          .single();
+          .maybeSingle();
 
         if (!subject) {
           result.failed++;
@@ -236,7 +236,7 @@ export async function bulkEnrollStudents(
           .select("id")
           .eq("student_id", studentRecord.id)
           .eq("subject_id", subject.id)
-          .single();
+          .maybeSingle();
 
         if (existingEnrollment) {
           result.failed++;
@@ -253,8 +253,8 @@ export async function bulkEnrollStudents(
         const { error: enrollError } = await supabase.from("enrollments").insert({
           student_id: studentRecord.id,
           subject_id: subject.id,
-          enrollment_date: enrollment.enrollmentDate || new Date().toISOString(),
-          status: enrollment.status || "active",
+          enrollment_date: enrollment.enrollmentDate || new Date().toISOString().split('T')[0],
+          status: enrollment.status || "enrolled",
         });
 
         if (enrollError) {

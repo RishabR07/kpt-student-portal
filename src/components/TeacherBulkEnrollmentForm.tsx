@@ -106,22 +106,31 @@ export function TeacherBulkEnrollmentForm({ onSuccess }: TeacherBulkEnrollmentFo
     setSuccess('');
 
     try {
-      // Get current session
       const { data: { session } } = await supabase.auth.getSession();
-      if (!session) {
-        throw new Error('Please log in to enroll students');
-      }
-
-      // Validate form
-      if (!subjectCode) {
-        throw new Error('Please select a subject');
-      }
+      if (!session) throw new Error('Please log in to enroll students');
+      if (!subjectCode) throw new Error('Please select a subject');
 
       const validStudents = students.filter(s => s.name && s.email);
-      if (validStudents.length === 0) {
-        throw new Error('Please add at least one student with name and email');
-      }
+      if (validStudents.length === 0) throw new Error('Please add at least one student with name and email');
 
+      // Get teacher record
+      const { data: teacherData } = await supabase
+        .from('teachers')
+        .select('id')
+        .eq('user_id', session.user.id)
+        .single();
+      if (!teacherData) throw new Error('Teacher profile not found');
+
+      // Get subject by code
+      const { data: subject } = await supabase
+        .from('subjects')
+        .select('id')
+        .eq('code', subjectCode)
+        .eq('teacher_id', teacherData.id)
+        .single();
+      if (!subject) throw new Error('Subject not found');
+
+      // Step 1: Create users via edge function
       const users = validStudents.map((student, idx) => ({
         name: student.name,
         email: student.email,
@@ -131,48 +140,73 @@ export function TeacherBulkEnrollmentForm({ onSuccess }: TeacherBulkEnrollmentFo
         semester: parseInt(student.semester) || 1,
       }));
 
-      const enrollments = validStudents.map((student) => ({
-        studentEmail: student.email,
-        subjectCode,
-        enrollmentDate: new Date().toISOString(),
-        status: 'enrolled',
-      }));
-
       const res = await fetch(`${SUPABASE_URL}/functions/v1/bulk-import-users`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({ users, enrollments }),
+        body: JSON.stringify({ users }),
       });
 
       const payload = await res.json();
-      if (!res.ok) {
-        throw new Error(payload?.error || 'Bulk enrollment failed');
+      if (!res.ok) throw new Error(payload?.error || 'User creation failed');
+
+      // Step 2: Enroll each student in the subject
+      let enrolledCount = 0;
+      let enrollErrors: string[] = [];
+
+      for (const student of validStudents) {
+        try {
+          // Find profile by email
+          const { data: profile } = await supabase
+            .from('profiles')
+            .select('id')
+            .eq('email', student.email)
+            .maybeSingle();
+          if (!profile) { enrollErrors.push(`${student.email}: Profile not found`); continue; }
+
+          // Find student record
+          const { data: studentRec } = await supabase
+            .from('students')
+            .select('id')
+            .eq('user_id', profile.id)
+            .maybeSingle();
+          if (!studentRec) { enrollErrors.push(`${student.email}: Student record not found`); continue; }
+
+          // Check existing enrollment
+          const { data: existing } = await supabase
+            .from('enrollments')
+            .select('id')
+            .eq('student_id', studentRec.id)
+            .eq('subject_id', subject.id)
+            .maybeSingle();
+
+          if (existing) { enrollErrors.push(`${student.email}: Already enrolled`); continue; }
+
+          // Create enrollment
+          const { error: enrollError } = await supabase.from('enrollments').insert({
+            student_id: studentRec.id,
+            subject_id: subject.id,
+            enrollment_date: new Date().toISOString().split('T')[0],
+            status: 'enrolled',
+          });
+
+          if (enrollError) { enrollErrors.push(`${student.email}: ${enrollError.message}`); continue; }
+          enrolledCount++;
+        } catch (err) {
+          enrollErrors.push(`${student.email}: ${err instanceof Error ? err.message : 'Unknown error'}`);
+        }
       }
 
-      if (payload?.mode !== 'enrollments') {
-        throw new Error('Bulk import function is outdated. Please redeploy bulk-import-users.');
+      if (enrolledCount > 0) {
+        setSuccess(`Successfully enrolled ${enrolledCount} student(s)`);
+      }
+      if (enrollErrors.length > 0) {
+        setError(`Issues: ${enrollErrors.join('; ')}`);
       }
 
-      const successCount = Number(payload.success || 0);
-      const failedCount = Number(payload.failed || 0);
-      const errors: string[] = Array.isArray(payload.errors)
-        ? payload.errors.map((err: { email?: string; error?: string }) => `${err.email}: ${err.error}`)
-        : [];
-
-      // Show results
-      if (successCount > 0) {
-        setSuccess(`Successfully enrolled ${successCount} student(s)`);
-      }
-      
-      if (failedCount > 0) {
-        setError(`Failed to enroll ${failedCount} student(s): ${errors.join(', ')}`);
-      }
-
-      // Reset form on success
-      if (successCount > 0 && failedCount === 0) {
+      if (enrolledCount > 0 && enrollErrors.length === 0) {
         setStudents([{ id: '1', name: '', email: '', roll_number: '', semester: '', department: '' }]);
         setSubjectCode('');
         if (onSuccess) onSuccess();

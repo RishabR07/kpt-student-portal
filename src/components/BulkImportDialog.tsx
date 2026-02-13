@@ -7,7 +7,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { Upload, AlertCircle, CheckCircle2, Download, Loader2 } from "lucide-react";
 import { parseCSV, CSVUserRecord } from "@/services/bulkImport";
-import { callBulkImportEdgeFunction, type BulkImportResult } from "@/services/edgeFunctionService";
+import { callBulkCreateUsersFunction } from "@/services/edgeFunctions";
+
+export interface BulkImportResult {
+  success: number;
+  failed: number;
+  errors: Array<{ email: string; error: string }>;
+}
 
 interface BulkImportDialogProps {
   open: boolean;
@@ -60,21 +66,22 @@ export function BulkImportDialog({ open, onOpenChange, onSuccess }: BulkImportDi
     setStep("importing");
     try {
       // Call edge function for bulk import
-      const { success, data, error } = await callBulkImportEdgeFunction({
+      const result = await callBulkCreateUsersFunction({
         users: csvData.map((user) => ({
           email: user.email,
-          full_name: user.name,
+          password: 'TempPass1!',
+          name: user.name,
           role: user.role as 'admin' | 'teacher' | 'student',
           department: user.department,
-          roll_number: user.rollNumber,
-          semester: user.role === 'student' ? 1 : undefined,
+          rollNumber: user.rollNumber,
         })),
       });
 
-      if (!success || !data) {
-        throw new Error(error || 'Edge function failed');
+      if (!result.success || !result.data) {
+        throw new Error(result.error || 'Edge function failed');
       }
 
+      const data = result.data as BulkImportResult;
       setImportResult(data);
       setStep("result");
 

@@ -8,31 +8,30 @@
 -- ============================================================================
 -- This allows authenticated users (and the system) to create their own profile
 
-CREATE POLICY "Users can create profile for themselves"
+CREATE OR REPLACE POLICY "Users can create profile for themselves"
     ON profiles
     FOR INSERT
     TO authenticated
     WITH CHECK (auth.uid() = id);
 
 -- This allows service role operations for admin bulk operations
-CREATE POLICY "Admins can insert profiles"
+CREATE OR REPLACE POLICY "Admins can insert profiles"
     ON profiles
     FOR INSERT
     TO authenticated
-    USING (public.is_admin())
     WITH CHECK (public.is_admin());
 
 -- ============================================================================
 -- USER ROLES TABLE - ADD INSERT POLICY
 -- ============================================================================
 
-CREATE POLICY "Admins can insert roles"
+CREATE OR REPLACE POLICY "Admins can insert roles"
     ON user_roles
     FOR INSERT
     TO authenticated
     WITH CHECK (public.is_admin());
 
-CREATE POLICY "System can insert own role"
+CREATE OR REPLACE POLICY "System can insert own role"
     ON user_roles
     FOR INSERT
     TO authenticated
@@ -42,7 +41,7 @@ CREATE POLICY "System can insert own role"
 -- STUDENTS TABLE - ADD INSERT POLICY
 -- ============================================================================
 
-CREATE POLICY "Admins can insert students"
+CREATE OR REPLACE POLICY "Admins can insert students"
     ON students
     FOR INSERT
     TO authenticated
@@ -52,7 +51,7 @@ CREATE POLICY "Admins can insert students"
 -- TEACHERS TABLE - ADD INSERT POLICY
 -- ============================================================================
 
-CREATE POLICY "Admins can insert teachers"
+CREATE OR REPLACE POLICY "Admins can insert teachers"
     ON teachers
     FOR INSERT
     TO authenticated
@@ -62,7 +61,7 @@ CREATE POLICY "Admins can insert teachers"
 -- SUBJECTS TABLE - ADD INSERT POLICY
 -- ============================================================================
 
-CREATE POLICY "Teachers can insert own subjects"
+CREATE OR REPLACE POLICY "Teachers can insert own subjects"
     ON subjects
     FOR INSERT
     TO authenticated
@@ -73,7 +72,7 @@ CREATE POLICY "Teachers can insert own subjects"
         OR public.is_admin()
     );
 
-CREATE POLICY "Admins can insert subjects"
+CREATE OR REPLACE POLICY "Admins can insert subjects"
     ON subjects
     FOR INSERT
     TO authenticated
@@ -83,7 +82,7 @@ CREATE POLICY "Admins can insert subjects"
 -- ENROLLMENTS TABLE - ADD INSERT POLICY
 -- ============================================================================
 
-CREATE POLICY "Teachers can insert enrollments"
+CREATE OR REPLACE POLICY "Teachers can insert enrollments"
     ON enrollments
     FOR INSERT
     TO authenticated
@@ -96,7 +95,7 @@ CREATE POLICY "Teachers can insert enrollments"
         OR public.is_admin()
     );
 
-CREATE POLICY "Admins can insert enrollments"
+CREATE OR REPLACE POLICY "Admins can insert enrollments"
     ON enrollments
     FOR INSERT
     TO authenticated
@@ -106,7 +105,7 @@ CREATE POLICY "Admins can insert enrollments"
 -- ATTENDANCE TABLE - ADD INSERT POLICY
 -- ============================================================================
 
-CREATE POLICY "Teachers can insert attendance"
+CREATE OR REPLACE POLICY "Teachers can insert attendance"
     ON attendance
     FOR INSERT
     TO authenticated
@@ -123,7 +122,7 @@ CREATE POLICY "Teachers can insert attendance"
 -- MARKS TABLE - ADD INSERT POLICY
 -- ============================================================================
 
-CREATE POLICY "Teachers can insert marks"
+CREATE OR REPLACE POLICY "Teachers can insert marks"
     ON marks
     FOR INSERT
     TO authenticated
@@ -140,13 +139,13 @@ CREATE POLICY "Teachers can insert marks"
 -- ANNOUNCEMENTS TABLE - ADD INSERT POLICY
 -- ============================================================================
 
-CREATE POLICY "Users can insert announcements"
+CREATE OR REPLACE POLICY "Users can insert announcements"
     ON announcements
     FOR INSERT
     TO authenticated
-    WITH CHECK (auth.uid() = author_id);
+    WITH CHECK (auth.uid() = announced_by);
 
-CREATE POLICY "Admins can insert any announcements"
+CREATE OR REPLACE POLICY "Admins can insert any announcements"
     ON announcements
     FOR INSERT
     TO authenticated

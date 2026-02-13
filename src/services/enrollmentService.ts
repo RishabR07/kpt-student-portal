@@ -1,15 +1,17 @@
 import { supabase } from "@/lib/supabase";
 
+const SUPABASE_URL = "https://mufpdrysxrmbdexlrsjf.supabase.co";
+
 export interface StudentEnrollmentData {
   studentEmail: string;
   subjectCode: string;
   enrollmentDate?: string;
-  status?: 'active' | 'inactive';
+  status?: "enrolled" | "dropped" | "completed";
 }
 
 /**
  * Parse CSV for student enrollments
- * Format: studentEmail, subjectCode, enrollmentDate (optional), status (optional)
+ * Format: studentEmail (or email), subjectCode, enrollmentDate (optional), status (optional)
  */
 export function parseEnrollmentCSV(csvText: string): {
   data: StudentEnrollmentData[];
@@ -26,11 +28,16 @@ export function parseEnrollmentCSV(csvText: string): {
 
   // Parse header
   const headers = lines[0].split(",").map((h) => h.trim().toLowerCase());
-  const requiredColumns = ["studentemail", "subjectcode"];
+  const hasStudentEmail = headers.includes("studentemail") || headers.includes("email");
+  const hasSubjectCode = headers.includes("subjectcode");
 
-  const missingColumns = requiredColumns.filter((col) => !headers.includes(col));
-  if (missingColumns.length > 0) {
-    errors.push(`Missing required columns: ${missingColumns.join(", ")}`);
+  if (!hasStudentEmail) {
+    errors.push("Missing required column: studentEmail (or email)");
+    return { data, errors };
+  }
+
+  if (!hasSubjectCode) {
+    errors.push("Missing required column: subjectCode");
     return { data, errors };
   }
 
@@ -46,22 +53,32 @@ export function parseEnrollmentCSV(csvText: string): {
     });
 
     // Validate required fields
-    if (!record.studentemail || !record.subjectcode) {
+    const studentEmail = record.studentemail || record.email;
+    if (!studentEmail || !record.subjectcode) {
       errors.push(`Row ${i + 1}: Missing required fields (studentEmail, subjectCode)`);
       continue;
     }
 
     // Validate email format
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(record.studentemail)) {
-      errors.push(`Row ${i + 1}: Invalid email format: ${record.studentemail}`);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(studentEmail)) {
+      errors.push(`Row ${i + 1}: Invalid email format: ${studentEmail}`);
       continue;
     }
 
+    const normalizedStatus = (record.status || "").toLowerCase();
+    const statusMap: Record<string, "enrolled" | "dropped" | "completed"> = {
+      active: "enrolled",
+      inactive: "dropped",
+      enrolled: "enrolled",
+      dropped: "dropped",
+      completed: "completed",
+    };
+
     data.push({
-      studentEmail: record.studentemail,
+      studentEmail: studentEmail,
       subjectCode: record.subjectcode,
       enrollmentDate: record.enrollmentdate || new Date().toISOString(),
-      status: (record.status as 'active' | 'inactive') || 'active',
+      status: statusMap[normalizedStatus] || "enrolled",
     });
   }
 
@@ -81,7 +98,7 @@ export interface EnrollmentResult {
 
 /**
  * Bulk enroll students in a subject
- * Only allows enrolling in teacher's own subjects
+ * Uses same simple approach as admin dashboard
  */
 export async function bulkEnrollStudents(
   enrollments: StudentEnrollmentData[]
@@ -92,150 +109,188 @@ export async function bulkEnrollStudents(
     errors: [],
   };
 
-  // Get current teacher's ID
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return {
-      success: 0,
-      failed: enrollments.length,
-      errors: enrollments.map((e, i) => ({
-        row: i + 2,
-        email: e.studentEmail,
-        subject: e.subjectCode,
-        error: "Not authenticated",
-      })),
-    };
-  }
-
-  const { data: teacherData } = await supabase
-    .from("teachers")
-    .select("id")
-    .eq("user_id", user.id)
-    .single();
-
-  if (!teacherData) {
-    return {
-      success: 0,
-      failed: enrollments.length,
-      errors: enrollments.map((e, i) => ({
-        row: i + 2,
-        email: e.studentEmail,
-        subject: e.subjectCode,
-        error: "Teacher profile not found",
-      })),
-    };
-  }
-
-  for (let i = 0; i < enrollments.length; i++) {
-    const enrollment = enrollments[i];
-
-    try {
-      // 1. Get student by email
-      const { data: studentProfile, error: studentError } = await supabase
-        .from("profiles")
-        .select("id")
-        .eq("email", enrollment.studentEmail)
-        .single();
-
-      if (studentError || !studentProfile) {
-        result.failed++;
-        result.errors.push({
+  try {
+    // Get current session (same as admin dashboard)
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) {
+      return {
+        success: 0,
+        failed: enrollments.length,
+        errors: enrollments.map((e, i) => ({
           row: i + 2,
-          email: enrollment.studentEmail,
-          subject: enrollment.subjectCode,
-          error: "Student profile not found",
-        });
-        continue;
-      }
-
-      // 2. Get student record
-      const { data: student } = await supabase
-        .from("students")
-        .select("id")
-        .eq("user_id", studentProfile.id)
-        .single();
-
-      if (!student) {
-        result.failed++;
-        result.errors.push({
-          row: i + 2,
-          email: enrollment.studentEmail,
-          subject: enrollment.subjectCode,
-          error: "Student record not found",
-        });
-        continue;
-      }
-
-      // 3. Get subject by code (must be teacher's subject)
-      const { data: subject, error: subjectError } = await supabase
-        .from("subjects")
-        .select("id")
-        .eq("code", enrollment.subjectCode)
-        .eq("teacher_id", teacherData.id)
-        .single();
-
-      if (subjectError || !subject) {
-        result.failed++;
-        result.errors.push({
-          row: i + 2,
-          email: enrollment.studentEmail,
-          subject: enrollment.subjectCode,
-          error: "Subject not found or not your subject",
-        });
-        continue;
-      }
-
-      // 4. Check if already enrolled
-      const { data: existingEnrollment } = await supabase
-        .from("enrollments")
-        .select("id")
-        .eq("student_id", student.id)
-        .eq("subject_id", subject.id)
-        .single();
-
-      if (existingEnrollment) {
-        result.failed++;
-        result.errors.push({
-          row: i + 2,
-          email: enrollment.studentEmail,
-          subject: enrollment.subjectCode,
-          error: "Student already enrolled in this subject",
-        });
-        continue;
-      }
-
-      // 5. Create enrollment
-      const { error: enrollError } = await supabase.from("enrollments").insert({
-        student_id: student.id,
-        subject_id: subject.id,
-        enrollment_date: enrollment.enrollmentDate,
-        status: enrollment.status || "active",
-      });
-
-      if (enrollError) {
-        result.failed++;
-        result.errors.push({
-          row: i + 2,
-          email: enrollment.studentEmail,
-          subject: enrollment.subjectCode,
-          error: `Enrollment failed: ${enrollError.message}`,
-        });
-        continue;
-      }
-
-      result.success++;
-    } catch (error) {
-      result.failed++;
-      result.errors.push({
-        row: i + 2,
-        email: enrollment.studentEmail,
-        subject: enrollment.subjectCode,
-        error: error instanceof Error ? error.message : "Unknown error",
-      });
+          email: e.studentEmail,
+          subject: e.subjectCode,
+          error: "Not authenticated",
+        })),
+      };
     }
+
+    // Convert enrollments to user format (same as admin dashboard)
+    const csvData = enrollments.map(e => ({
+      name: e.studentEmail.split('@')[0].replace('.', ' ').replace(/\b\w/g, l => l.toUpperCase()),
+      email: e.studentEmail,
+      role: "student",
+      department: "General",
+      roll_number: `AUTO${String(Date.now()).slice(-6)}${Math.random().toString(36).substr(2, 3).toUpperCase()}`,
+      semester: 1
+    }));
+
+    // Call edge function exactly like admin dashboard
+    const response = await fetch(`${SUPABASE_URL}/functions/v1/bulk-import-users`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ users: csvData }),
+    });
+
+    if (!response.ok) {
+      const error = await response.text();
+      throw new Error(error || 'Bulk import failed');
+    }
+
+    const importResult = await response.json();
+
+    // Now enroll the created students in the subject
+    for (let i = 0; i < enrollments.length; i++) {
+      const enrollment = enrollments[i];
+      
+      try {
+        // Get created student profile
+        const { data: studentProfile } = await supabase
+          .from("profiles")
+          .select("id")
+          .eq("email", enrollment.studentEmail)
+          .single();
+
+        if (!studentProfile) {
+          result.failed++;
+          result.errors.push({
+            row: i + 2,
+            email: enrollment.studentEmail,
+            subject: enrollment.subjectCode,
+            error: "Student profile not found after creation",
+          });
+          continue;
+        }
+
+        // Get student record
+        const { data: studentRecord } = await supabase
+          .from("students")
+          .select("id")
+          .eq("user_id", studentProfile.id)
+          .single();
+
+        if (!studentRecord) {
+          result.failed++;
+          result.errors.push({
+            row: i + 2,
+            email: enrollment.studentEmail,
+            subject: enrollment.subjectCode,
+            error: "Student record not found",
+          });
+          continue;
+        }
+
+        // Get current teacher
+        const { data: teacherData } = await supabase
+          .from("teachers")
+          .select("id")
+          .eq("user_id", session.user.id)
+          .single();
+
+        if (!teacherData) {
+          result.failed++;
+          result.errors.push({
+            row: i + 2,
+            email: enrollment.studentEmail,
+            subject: enrollment.subjectCode,
+            error: "Teacher profile not found",
+          });
+          continue;
+        }
+
+        // Get subject
+        const { data: subject } = await supabase
+          .from("subjects")
+          .select("id")
+          .eq("code", enrollment.subjectCode)
+          .eq("teacher_id", teacherData.id)
+          .single();
+
+        if (!subject) {
+          result.failed++;
+          result.errors.push({
+            row: i + 2,
+            email: enrollment.studentEmail,
+            subject: enrollment.subjectCode,
+            error: "Subject not found or not your subject",
+          });
+          continue;
+        }
+
+        // Check if already enrolled
+        const { data: existingEnrollment } = await supabase
+          .from("enrollments")
+          .select("id")
+          .eq("student_id", studentRecord.id)
+          .eq("subject_id", subject.id)
+          .single();
+
+        if (existingEnrollment) {
+          result.failed++;
+          result.errors.push({
+            row: i + 2,
+            email: enrollment.studentEmail,
+            subject: enrollment.subjectCode,
+            error: "Student already enrolled in this subject",
+          });
+          continue;
+        }
+
+        // Create enrollment
+        const { error: enrollError } = await supabase.from("enrollments").insert({
+          student_id: studentRecord.id,
+          subject_id: subject.id,
+          enrollment_date: enrollment.enrollmentDate || new Date().toISOString(),
+          status: enrollment.status || "active",
+        });
+
+        if (enrollError) {
+          result.failed++;
+          result.errors.push({
+            row: i + 2,
+            email: enrollment.studentEmail,
+            subject: enrollment.subjectCode,
+            error: `Enrollment failed: ${enrollError.message}`,
+          });
+          continue;
+        }
+
+        result.success++;
+      } catch (error) {
+        result.failed++;
+        result.errors.push({
+          row: i + 2,
+          email: enrollment.studentEmail,
+          subject: enrollment.subjectCode,
+          error: error instanceof Error ? error.message : "Unknown error",
+        });
+      }
+    }
+
+  } catch (error) {
+    return {
+      success: 0,
+      failed: enrollments.length,
+      errors: enrollments.map((e, i) => ({
+        row: i + 2,
+        email: e.studentEmail,
+        subject: e.subjectCode,
+        error: error instanceof Error ? error.message : "Bulk enrollment failed",
+      })),
+    };
   }
 
   return result;

@@ -27,10 +27,17 @@ const TeacherAttendance = () => {
   useEffect(() => {
     (async () => {
       const tid = await getTeacherId();
-      if (!tid) { setLoading(false); return; }
-      const subs = await getTeacherSubjectsList(tid);
-      setSubjects(subs);
-      if (subs.length > 0) setSelectedSubject(subs[0].id);
+      const subs = await getTeacherSubjectsList(tid || undefined);
+      setSubjects(subs || []);
+      if (subs && subs.length > 0) {
+        setSelectedSubject(subs[0].id);
+      } else {
+        toast({
+          title: "No subjects found",
+          description: "Your subject list is empty. Please verify subjects are assigned to your teacher account.",
+          variant: "destructive",
+        });
+      }
       setLoading(false);
     })();
   }, []);

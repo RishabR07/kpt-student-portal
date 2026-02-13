@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Loader2, Users } from "lucide-react";
 import { getTeacherId, getTeacherSubjectsList, getEnrolledStudents, type EnrolledStudent } from "@/services/teacherHelpers";
+import { BulkEnrollDialog } from "@/components/BulkEnrollDialog";
 
 export default function TeacherEnrollments() {
   const [teacherId, setTeacherId] = useState<string | null>(null);
@@ -18,17 +19,36 @@ export default function TeacherEnrollments() {
   const [loadingStudents, setLoadingStudents] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const loadSubjects = async (tid?: string) => {
+    const subs = await getTeacherSubjectsList(tid);
+    setSubjects(subs);
+    if (subs.length === 0) {
+      setSelectedSubject("");
+      setStudents([]);
+      return;
+    }
+
+    setSelectedSubject((current) => {
+      const exists = subs.some((sub) => sub.id === current);
+      return exists ? current : subs[0].id;
+    });
+  };
+
+  const loadStudents = async (subjectId: string) => {
+    setLoadingStudents(true);
+    const enrolledStudents = await getEnrolledStudents(subjectId);
+    setStudents(enrolledStudents);
+    setLoadingStudents(false);
+  };
+
   useEffect(() => {
     (async () => {
       try {
         const tid = await getTeacherId();
-        if (!tid) { setError("Teacher profile not found"); setLoading(false); return; }
-        setTeacherId(tid);
-        const subs = await getTeacherSubjectsList(tid);
-        setSubjects(subs);
-        if (subs.length > 0) {
-          setSelectedSubject(subs[0].id);
+        if (tid) {
+          setTeacherId(tid);
         }
+        await loadSubjects(tid || undefined);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Failed to load");
       }
@@ -38,12 +58,16 @@ export default function TeacherEnrollments() {
 
   useEffect(() => {
     if (!selectedSubject) return;
-    setLoadingStudents(true);
-    getEnrolledStudents(selectedSubject).then(s => {
-      setStudents(s);
-      setLoadingStudents(false);
-    });
+    loadStudents(selectedSubject);
   }, [selectedSubject]);
+
+  const selectedSubjectInfo = subjects.find((subject) => subject.id === selectedSubject);
+
+  const handleBulkEnrollSuccess = async () => {
+    if (!selectedSubject) return;
+    await loadSubjects(teacherId || undefined);
+    await loadStudents(selectedSubject);
+  };
 
   if (loading) {
     return (
@@ -58,6 +82,16 @@ export default function TeacherEnrollments() {
       <PageHeader
         title="Student Enrollments"
         description="View students enrolled in your subjects"
+        actions={
+          selectedSubjectInfo ? (
+            <BulkEnrollDialog
+              subjectId={selectedSubjectInfo.id}
+              subjectCode={selectedSubjectInfo.code}
+              subjectName={selectedSubjectInfo.name}
+              onSuccess={handleBulkEnrollSuccess}
+            />
+          ) : null
+        }
       />
 
       {error && (
@@ -93,7 +127,7 @@ export default function TeacherEnrollments() {
             </div>
           ) : students.length === 0 ? (
             <p className="text-sm text-muted-foreground text-center py-8">
-              No students enrolled yet. Use bulk enroll on the Subjects page.
+              No students enrolled yet. Use Bulk Enroll to import students for this subject.
             </p>
           ) : (
             <Table>

@@ -57,10 +57,14 @@ export function BulkEnrollDialog({
     try {
       const text = await file.text();
       const { data, errors } = parseEnrollmentCSV(text);
+      const normalized = data.map((row) => ({
+        ...row,
+        subjectCode: row.subjectCode || subjectCode,
+      }));
 
       if (errors.length > 0) {
         setParseErrors(errors);
-        if (data.length === 0) {
+        if (normalized.length === 0) {
           toast({
             title: "CSV Parse Error",
             description: errors[0],
@@ -70,9 +74,9 @@ export function BulkEnrollDialog({
         }
       }
 
-      setCSVData(data);
+      setCSVData(normalized);
       setParseErrors(errors);
-      setStep(data.length > 0 ? "preview" : "upload");
+      setStep(normalized.length > 0 ? "preview" : "upload");
     } catch (error) {
       toast({
         title: "Error reading file",
@@ -93,7 +97,10 @@ export function BulkEnrollDialog({
 
       toast({
         title: "Enrollment Complete",
-        description: `Successfully enrolled ${result.success} students. ${result.failed} failed.`,
+        description:
+          result.failed > 0 && result.errors.length > 0
+            ? `Successfully enrolled ${result.success} students. ${result.failed} failed. First error: ${result.errors[0].error}`
+            : `Successfully enrolled ${result.success} students. ${result.failed} failed.`,
         variant: result.failed === 0 ? "default" : "destructive",
       });
 
@@ -112,9 +119,9 @@ export function BulkEnrollDialog({
 
   const handleDownloadTemplate = () => {
     const template = `studentEmail,subjectCode,enrollmentDate,status
-student1@example.com,${subjectCode},${new Date().toISOString().split('T')[0]},active
-student2@example.com,${subjectCode},${new Date().toISOString().split('T')[0]},active
-student3@example.com,${subjectCode},${new Date().toISOString().split('T')[0]},active`;
+student1@example.com,${subjectCode},${new Date().toISOString().split('T')[0]},enrolled
+student2@example.com,${subjectCode},${new Date().toISOString().split('T')[0]},enrolled
+student3@example.com,${subjectCode},${new Date().toISOString().split('T')[0]},enrolled`;
 
     const element = document.createElement("a");
     element.setAttribute(
@@ -162,7 +169,7 @@ student3@example.com,${subjectCode},${new Date().toISOString().split('T')[0]},ac
               <CardHeader>
                 <CardTitle className="text-lg">Step 1: Upload CSV File</CardTitle>
                 <CardDescription>
-                  Format: studentEmail, subjectCode, enrollmentDate (optional), status (optional)
+                  Format: studentEmail (or email), subjectCode, enrollmentDate (optional), status (enrolled/dropped/completed)
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -239,7 +246,7 @@ student3@example.com,${subjectCode},${new Date().toISOString().split('T')[0]},ac
                           <td className="py-2 px-2 text-xs">{row.studentEmail}</td>
                           <td className="py-2 px-2 text-xs">{row.subjectCode}</td>
                           <td className="py-2 px-2 text-xs">
-                            <span className="capitalize text-green-600">{row.status || "active"}</span>
+                            <span className="capitalize text-green-600">{row.status || "enrolled"}</span>
                           </td>
                         </tr>
                       ))}

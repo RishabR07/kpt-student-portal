@@ -3,7 +3,7 @@ import { useLocation } from "react-router-dom";
 import {
   LayoutDashboard, Users, ClipboardList, BarChart3, Settings, BookOpen,
   UserCheck, FileText, Megaphone, GraduationCap, Calendar, Award, Calendar as CalendarIcon,
-  Users2
+  Users2, UserPlus
 } from "lucide-react";
 import { NavLink } from "@/components/NavLink";
 import {
@@ -24,6 +24,7 @@ const teacherNav = [
   { title: "Dashboard", url: "/teacher", icon: LayoutDashboard },
   { title: "Subjects", url: "/teacher/subjects", icon: BookOpen },
   { title: "Enrollments", url: "/teacher/enrollments", icon: Users2 },
+  { title: "Bulk Enrollment", url: "/teacher/bulk-enrollment", icon: UserPlus },
   { title: "Marks", url: "/teacher/marks", icon: FileText },
   { title: "Attendance", url: "/teacher/attendance", icon: UserCheck },
   { title: "Events", url: "/teacher/events", icon: CalendarIcon },
@@ -32,6 +33,7 @@ const teacherNav = [
 
 const studentNav = [
   { title: "Dashboard", url: "/student", icon: LayoutDashboard },
+  { title: "Enrollment", url: "/student/enrollment", icon: UserPlus },
   { title: "Marks", url: "/student/marks", icon: Award },
   { title: "Attendance", url: "/student/attendance", icon: Calendar },
   { title: "Events", url: "/student/events", icon: CalendarIcon },

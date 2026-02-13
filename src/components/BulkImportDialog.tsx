@@ -6,8 +6,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { Upload, AlertCircle, CheckCircle2, Download, Loader2 } from "lucide-react";
-import { parseCSV, CSVUserRecord, BulkImportResult } from "@/services/bulkImport";
-import { callBulkCreateUsersFunction } from "@/services/edgeFunctions";
+import { parseCSV, CSVUserRecord } from "@/services/bulkImport";
+import { callBulkImportEdgeFunction, type BulkImportResult } from "@/services/edgeFunctionService";
 
 interface BulkImportDialogProps {
   open: boolean;
@@ -59,36 +59,32 @@ export function BulkImportDialog({ open, onOpenChange, onSuccess }: BulkImportDi
   const handleImport = async () => {
     setStep("importing");
     try {
-      // Call the edge function instead of frontend import
-      const edgeFunctionResult = await callBulkCreateUsersFunction({
+      // Call edge function for bulk import
+      const { success, data, error } = await callBulkImportEdgeFunction({
         users: csvData.map((user) => ({
           email: user.email,
-          password: user.password,
-          name: user.name,
-          role: user.role,
+          full_name: user.name,
+          role: user.role as 'admin' | 'teacher' | 'student',
           department: user.department,
-          rollNumber: user.rollNumber,
-          employeeId: user.employeeId,
+          roll_number: user.rollNumber,
+          semester: user.role === 'student' ? 1 : undefined,
         })),
       });
 
-      // Convert edge function result to BulkImportResult format
-      const result: BulkImportResult = {
-        success: edgeFunctionResult.data?.success || 0,
-        failed: edgeFunctionResult.data?.failed || 0,
-        errors: edgeFunctionResult.data?.errors || [],
-      };
+      if (!success || !data) {
+        throw new Error(error || 'Edge function failed');
+      }
 
-      setImportResult(result);
+      setImportResult(data);
       setStep("result");
 
       toast({
         title: "Import Complete",
-        description: `Successfully imported ${result.success} users. ${result.failed} failed.`,
-        variant: result.failed === 0 ? "default" : "destructive",
+        description: `Successfully imported ${data.success} users. ${data.failed} failed.`,
+        variant: data.failed === 0 ? "default" : "destructive",
       });
 
-      onSuccess?.(result);
+      onSuccess?.(data);
     } catch (error) {
       toast({
         title: "Import Failed",
@@ -138,9 +134,15 @@ Admin User,admin@kpt.edu,admin,password123,Administration,,`;
           <div className="space-y-4">
             <Alert>
               <AlertCircle className="h-4 w-4" />
-              <AlertTitle>CSV Format Required</AlertTitle>
+              <AlertTitle>Important: Create Users First</AlertTitle>
               <AlertDescription>
-                Upload a CSV file with columns: name, email, role, password, and optional: department, rollNumber, employeeId
+                <strong>Before importing:</strong>
+                <ol className="list-decimal list-inside text-sm mt-2 space-y-1">
+                  <li>Go to <strong>Supabase Dashboard → Authentication → Users</strong></li>
+                  <li>Click <strong>"Add user"</strong> and create users with their emails and passwords</li>
+                  <li>Then import CSV to create their profiles and roles</li>
+                </ol>
+                CSV should contain: name, email, role, password, and optional: department, rollNumber, employeeId
               </AlertDescription>
             </Alert>
 

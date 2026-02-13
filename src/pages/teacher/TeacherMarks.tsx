@@ -10,7 +10,6 @@ import { useToast } from "@/hooks/use-toast";
 import { Save, Download, Upload, Loader2 } from "lucide-react";
 import { getTeacherId, getTeacherSubjectsList, getEnrolledStudents, type EnrolledStudent } from "@/services/teacherHelpers";
 import { saveMarks, getMarks, parseMarksCSV } from "@/services/marksService";
-import { supabase } from "@/lib/supabase";
 
 const ASSESSMENT_TYPES = ["Unit Test 1", "Unit Test 2", "Assignment 1", "Assignment 2", "Mid Sem", "End Sem"];
 
@@ -32,10 +31,17 @@ const TeacherMarks = () => {
   useEffect(() => {
     (async () => {
       const tid = await getTeacherId();
-      if (!tid) { setLoading(false); return; }
-      const subs = await getTeacherSubjectsList(tid);
-      setSubjects(subs);
-      if (subs.length > 0) setSelectedSubject(subs[0].id);
+      const subs = await getTeacherSubjectsList(tid || undefined);
+      setSubjects(subs || []);
+      if (subs && subs.length > 0) {
+        setSelectedSubject(subs[0].id);
+      } else {
+        toast({
+          title: "No subjects found",
+          description: "Your subject list is empty. Please verify subjects are assigned to your teacher account.",
+          variant: "destructive",
+        });
+      }
       setLoading(false);
     })();
   }, []);

@@ -15,11 +15,15 @@ export async function getTeacherId(): Promise<string | null> {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return null;
 
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from("teachers")
     .select("id")
     .eq("user_id", user.id)
     .maybeSingle();
+
+  if (error) {
+    return null;
+  }
 
   return data?.id || null;
 }
@@ -27,15 +31,34 @@ export async function getTeacherId(): Promise<string | null> {
 /**
  * Get teacher's subjects
  */
-export async function getTeacherSubjectsList(teacherId: string) {
-  const { data, error } = await supabase
+export async function getTeacherSubjectsList(teacherId?: string) {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return [];
+
+  // Primary path: subjects linked by teachers.id.
+  if (teacherId) {
+    const { data, error } = await supabase
+      .from("subjects")
+      .select("id, code, name, semester")
+      .eq("teacher_id", teacherId)
+      .order("name");
+
+    if (!error && data && data.length > 0) {
+      return data;
+    }
+  }
+
+  // Fallback path: legacy rows where teacher_id was stored as auth user id.
+  const { data: fallbackData, error: fallbackError } = await supabase
     .from("subjects")
     .select("id, code, name, semester")
-    .eq("teacher_id", teacherId)
+    .eq("teacher_id", user.id)
     .order("name");
 
-  if (error) throw error;
-  return data || [];
+  if (fallbackError) {
+    throw fallbackError;
+  }
+  return fallbackData || [];
 }
 
 /**
@@ -47,7 +70,7 @@ export async function getEnrolledStudents(subjectId: string): Promise<EnrolledSt
     .from("enrollments")
     .select("student_id")
     .eq("subject_id", subjectId)
-    .eq("status", "active");
+    .in("status", ["enrolled", "active"]);
 
   if (enrollError || !enrollments?.length) return [];
 

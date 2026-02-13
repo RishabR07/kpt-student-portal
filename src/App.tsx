@@ -20,11 +20,13 @@ import TeacherMarks from "./pages/teacher/TeacherMarks";
 import TeacherAnnouncements from "./pages/teacher/TeacherAnnouncements";
 import TeacherEnrollments from "./pages/teacher/TeacherEnrollments";
 import TeacherEvents from "./pages/teacher/TeacherEvents";
+import BulkEnrollment from "./pages/teacher/BulkEnrollment";
 import StudentDashboard from "./pages/student/StudentDashboard";
 import StudentAttendance from "./pages/student/StudentAttendance";
 import StudentMarks from "./pages/student/StudentMarks";
 import StudentAnnouncements from "./pages/student/StudentAnnouncements";
 import StudentEvents from "./pages/student/StudentEvents";
+import Enrollment from "./pages/student/Enrollment";
 import NotFound from "./pages/NotFound";
 
 const queryClient = new QueryClient();
@@ -56,6 +58,7 @@ const App = () => (
               <Route path="marks" element={<TeacherMarks />} />
               <Route path="announcements" element={<TeacherAnnouncements />} />
               <Route path="enrollments" element={<TeacherEnrollments />} />
+              <Route path="bulk-enrollment" element={<BulkEnrollment />} />
               <Route path="events" element={<TeacherEvents />} />
             </Route>
 
@@ -65,6 +68,7 @@ const App = () => (
               <Route path="marks" element={<StudentMarks />} />
               <Route path="announcements" element={<StudentAnnouncements />} />
               <Route path="events" element={<StudentEvents />} />
+              <Route path="enrollment" element={<Enrollment />} />
             </Route>
 
             <Route path="*" element={<NotFound />} />

@@ -1,6 +1,6 @@
 import { supabase } from "@/lib/supabase";
 
-const SUPABASE_URL = "https://mufpdrysxrmbdexlrsjf.supabase.co";
+import { SUPABASE_URL } from "@/lib/supabase";
 
 export interface StudentEnrollmentData {
   studentEmail: string;

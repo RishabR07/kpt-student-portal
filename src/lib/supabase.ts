@@ -1,7 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 
-export const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || "https://mufpdrysxrmbdexlrsjf.supabase.co";
-export const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im11ZnBkcnlzeHJtYmRleGxyc2pmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzA3ODQzMTIsImV4cCI6MjA4NjM2MDMxMn0.V1xLDdQQtWse69EWWvO-gqYd1U4Rie6fNTjq8OYrJ4A";
+export const SUPABASE_URL = "https://onnavjkyrbqvbeqnpupa.supabase.co";
+export const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9ubmF2amt5cmJxdmJlcW5wdXBhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzA3MTQxNzksImV4cCI6MjA4NjI5MDE3OX0.VQYgab5PAXc3Rq1Z8QHGQn7LGvo1eHYVyW0HL2eXxEE";
 export const SUPABASE_SERVICE_ROLE_KEY = import.meta.env.VITE_SUPABASE_SERVICE_ROLE_KEY;
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {

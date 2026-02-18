@@ -118,10 +118,20 @@ export function BulkEnrollDialog({
   };
 
   const handleDownloadTemplate = () => {
-    const template = `studentEmail,subjectCode,enrollmentDate,status
-student1@example.com,${subjectCode},${new Date().toISOString().split('T')[0]},enrolled
-student2@example.com,${subjectCode},${new Date().toISOString().split('T')[0]},enrolled
-student3@example.com,${subjectCode},${new Date().toISOString().split('T')[0]},enrolled`;
+    const template = `# Student Enrollment CSV Template
+# Format: studentEmail, subjectCode, enrollmentDate (optional), status (optional)
+# - studentEmail: Email address of student (new users will be created automatically)
+# - subjectCode: Subject code (e.g., CS101, MATH201)
+# - enrollmentDate: Date in YYYY-MM-DD format (optional, defaults to today)
+# - status: enrolled/dropped/completed (optional, defaults to enrolled)
+#
+# IMPORTANT: This will automatically create new users if they don't exist.
+# Temporary passwords will be generated and can be changed by students on first login.
+
+studentEmail,subjectCode,enrollmentDate,status
+john.doe@example.com,${subjectCode},2026-02-17,enrolled
+jane.smith@example.com,${subjectCode},,enrolled
+new.student@example.com,${subjectCode},2026-02-18,enrolled`;
 
     const element = document.createElement("a");
     element.setAttribute(

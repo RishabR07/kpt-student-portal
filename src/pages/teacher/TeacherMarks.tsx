@@ -7,9 +7,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { useToast } from "@/hooks/use-toast";
-import { Save, Download, Upload, Loader2 } from "lucide-react";
+import { Save, Download, Upload, Loader2, Wrench } from "lucide-react";
+import { supabase } from "@/lib/supabase";
 import { getTeacherId, getTeacherSubjectsList, getEnrolledStudents, type EnrolledStudent } from "@/services/teacherHelpers";
 import { saveMarks, getMarks, parseMarksCSV } from "@/services/marksService";
+import { fixStudentNames } from "@/utils/fixStudentNames";
 
 const ASSESSMENT_TYPES = ["Unit Test 1", "Unit Test 2", "Assignment 1", "Assignment 2", "Mid Sem", "End Sem"];
 
@@ -27,6 +29,7 @@ const TeacherMarks = () => {
   const [loadingStudents, setLoadingStudents] = useState(false);
   const [saving, setSaving] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [fixing, setFixing] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -44,7 +47,7 @@ const TeacherMarks = () => {
       }
       setLoading(false);
     })();
-  }, []);
+  }, [toast]); // Add toast to dependencies
 
   useEffect(() => {
     if (!selectedSubject) return;
@@ -57,7 +60,7 @@ const TeacherMarks = () => {
       // Pre-fill existing marks
       const existingMarks: Record<string, string> = {};
       if (marksResult.success && marksResult.data) {
-        marksResult.data.forEach((m: any) => {
+        marksResult.data.forEach((m: { student_id: string; obtained_marks: number; max_marks?: number }) => {
           existingMarks[m.student_id] = String(m.obtained_marks);
           if (m.max_marks) setMaxMarks(String(m.max_marks));
         });
@@ -68,28 +71,62 @@ const TeacherMarks = () => {
   }, [selectedSubject, assessmentType]);
 
   const handleSave = async () => {
+    console.log('Current marks state:', marks);
+    console.log('Students:', students);
+    console.log('Selected subject:', selectedSubject);
+    console.log('Assessment type:', assessmentType);
+    console.log('Max marks:', maxMarks);
+
     const entries = students
-      .filter(s => marks[s.studentId] !== undefined && marks[s.studentId] !== "")
-      .map(s => ({
-        studentId: s.studentId,
-        subjectId: selectedSubject,
-        assessmentType,
-        maxMarks: parseInt(maxMarks),
-        obtainedMarks: parseInt(marks[s.studentId]),
-      }));
+      .filter(s => {
+        const hasMark = marks[s.studentId] !== undefined && marks[s.studentId] !== "";
+        console.log(`Student ${s.studentId} (${s.name}): has mark = ${hasMark}, mark value = ${marks[s.studentId]}`);
+        return hasMark;
+      })
+      .map(s => {
+        const markValue = parseInt(marks[s.studentId]);
+        const maxMarksValue = parseInt(maxMarks);
+        
+        console.log(`Processing entry for ${s.name}: mark=${markValue}, max=${maxMarksValue}`);
+        
+        return {
+          studentId: s.studentId,
+          subjectId: selectedSubject,
+          assessment: assessmentType,  // Changed from assessmentType to assessment
+          maxMarks: maxMarksValue,
+          obtainedMarks: markValue
+        };
+      });
+
+    console.log('Final entries to save:', entries);
 
     if (entries.length === 0) {
       toast({ title: "No marks to save", description: "Enter marks for at least one student", variant: "destructive" });
       return;
     }
 
+    // Validate marks
+    const invalidEntries = entries.filter(e => e.obtainedMarks < 0 || e.obtainedMarks > e.maxMarks);
+    if (invalidEntries.length > 0) {
+      toast({ 
+        title: "Invalid marks", 
+        description: "Some marks are invalid (negative or greater than maximum marks)", 
+        variant: "destructive" 
+      });
+      return;
+    }
+
     setSaving(true);
+    console.log('Calling saveMarks with entries:', entries);
     const result = await saveMarks(entries);
     setSaving(false);
+
+    console.log('Save result:', result);
 
     if (result.success) {
       toast({ title: "Marks saved", description: `Saved marks for ${entries.length} students` });
     } else {
+      console.error('Save failed with error:', result.error);
       toast({ title: "Error saving marks", description: result.error, variant: "destructive" });
     }
   };
@@ -116,7 +153,7 @@ const TeacherMarks = () => {
           entries.push({
             studentId: student.studentId,
             subjectId: selectedSubject,
-            assessmentType: row.assessmentType,
+            assessment: row.assessmentType,  // Changed from assessmentType to assessment
             maxMarks: row.maxMarks,
             obtainedMarks: row.obtainedMarks,
           });
@@ -131,7 +168,9 @@ const TeacherMarks = () => {
           const marksResult = await getMarks(selectedSubject, assessmentType);
           if (marksResult.success) {
             const updated: Record<string, string> = {};
-            marksResult.data.forEach((m: any) => { updated[m.student_id] = String(m.obtained_marks); });
+            marksResult.data.forEach((m: { student_id: string; obtained_marks: number }) => { 
+              updated[m.student_id] = String(m.obtained_marks); 
+            });
             setMarks(updated);
           }
         } else {
@@ -159,6 +198,40 @@ const TeacherMarks = () => {
     URL.revokeObjectURL(url);
   };
 
+  const handleFixStudentNames = async () => {
+    setFixing(true);
+    try {
+      // First, let's check what's actually in the database
+      const { data: allProfiles } = await supabase
+        .from("profiles")
+        .select("id, name, email")
+        .limit(10);
+      
+      console.log('Sample profiles from database:', allProfiles);
+      
+      await fixStudentNames();
+      toast({ 
+        title: "Fix Complete", 
+        description: "Student names have been updated. Please refresh the page." 
+      });
+      // Refresh the students data
+      if (selectedSubject) {
+        setLoadingStudents(true);
+        const enrolledStudents = await getEnrolledStudents(selectedSubject);
+        setStudents(enrolledStudents);
+        setLoadingStudents(false);
+      }
+    } catch (error) {
+      toast({ 
+        title: "Fix Failed", 
+        description: error instanceof Error ? error.message : "Failed to fix student names", 
+        variant: "destructive" 
+      });
+    } finally {
+      setFixing(false);
+    }
+  };
+
   if (loading) {
     return <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin text-muted-foreground" /></div>;
   }
@@ -176,6 +249,19 @@ const TeacherMarks = () => {
             </Button>
             <Button variant="outline" onClick={handleDownloadTemplate} disabled={students.length === 0}>
               <Download className="h-4 w-4 mr-1" /> Template
+            </Button>
+            <Button variant="outline" onClick={handleFixStudentNames} disabled={fixing || students.length === 0}>
+              {fixing ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin mr-1" />
+                  Fixing...
+                </>
+              ) : (
+                <>
+                  <Wrench className="h-4 w-4 mr-1" />
+                  Fix Names
+                </>
+              )}
             </Button>
           </div>
         }

@@ -7,11 +7,9 @@ import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Plus, Search, Pencil, Trash2, Upload, Download, Loader2, RefreshCw, Key } from "lucide-react";
-import { supabase } from "@/lib/supabase";
+import { supabase, supabaseAdmin } from "@/lib/supabase";
 import { useToast } from "@/hooks/use-toast";
 import type { User } from "@/types";
-
-const SUPABASE_URL = "https://mufpdrysxrmbdexlrsjf.supabase.co";
 
 const UserManagement = () => {
   const [search, setSearch] = useState("");
@@ -32,6 +30,17 @@ const UserManagement = () => {
     role: "student" as 'admin' | 'teacher' | 'student',
     department: ""
   });
+  const [addUserDialogOpen, setAddUserDialogOpen] = useState(false);
+  const [addUserForm, setAddUserForm] = useState({
+    name: "",
+    email: "",
+    role: "student" as 'admin' | 'teacher' | 'student',
+    department: "",
+    rollNumber: "",
+    employeeId: "",
+    semester: ""
+  });
+  const [creatingUser, setCreatingUser] = useState(false);
   const { toast } = useToast();
 
   // Load users from database
@@ -95,12 +104,16 @@ const UserManagement = () => {
   // Parse CSV file
   const parseCSV = (text: string) => {
     const lines = text.split("\n").filter((line) => line.trim());
-    const headers = lines[0].split(",").map((h) => h.trim());
-    const data = [];
+    if (lines.length < 2) {
+      throw new Error("CSV file must contain at least a header row and one data row");
+    }
+
+    const headers = lines[0].split(",").map((h) => h.trim().toLowerCase());
+    const data: Array<Record<string, string>> = [];
 
     for (let i = 1; i < lines.length; i++) {
       const values = lines[i].split(",").map((v) => v.trim());
-      const row: any = {};
+      const row: Record<string, string> = {};
       headers.forEach((header, index) => {
         row[header] = values[index] || "";
       });
@@ -108,6 +121,40 @@ const UserManagement = () => {
     }
 
     return data;
+  };
+
+  // Validate CSV row
+  const validateRow = (row: Record<string, string>, index: number): string | null => {
+    if (!row.name || !row.name.trim()) {
+      return `Row ${index + 1}: Name is required`;
+    }
+
+    if (!row.email || !row.email.trim()) {
+      return `Row ${index + 1}: Email is required`;
+    }
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(row.email)) {
+      return `Row ${index + 1}: Invalid email format`;
+    }
+
+    if (!row.role || !['admin', 'teacher', 'student'].includes(row.role.toLowerCase())) {
+      return `Row ${index + 1}: Role must be 'admin', 'teacher', or 'student'`;
+    }
+
+    if (row.role === 'student' && !row.roll_number) {
+      return `Row ${index + 1}: Roll number is required for students`;
+    }
+
+    if (row.role === 'teacher' && !row.employee_id) {
+      return `Row ${index + 1}: Employee ID is required for teachers`;
+    }
+
+    if (row.semester && (isNaN(Number(row.semester)) || Number(row.semester) < 1 || Number(row.semester) > 8)) {
+      return `Row ${index + 1}: Semester must be between 1 and 8`;
+    }
+
+    return null;
   };
 
   // Handle file upload and import
@@ -122,74 +169,139 @@ const UserManagement = () => {
       const text = await file.text();
       const csvData = parseCSV(text);
 
-      // Get current session
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) {
-        throw new Error('Not authenticated');
-      }
-
-      // Call edge function
-      const response = await fetch(`${SUPABASE_URL}/functions/v1/bulk-import-users`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({ users: csvData }),
+      // Validate all rows first
+      const validationErrors: string[] = [];
+      csvData.forEach((row, index) => {
+        const error = validateRow(row, index);
+        if (error) validationErrors.push(error);
       });
 
-      if (!response.ok) {
-        const error = await response.text();
-        throw new Error(error || 'Import failed');
+      if (validationErrors.length > 0) {
+        setImportResults({
+          success: 0,
+          failed: csvData.length,
+          errors: validationErrors.map((error, i) => ({
+            row: i + 2,
+            email: csvData[i]?.email || 'Unknown',
+            error: error.split(': ').pop() || 'Unknown error'
+          }))
+        });
+        return;
       }
 
-      const results = await response.json();
+      // Import users one by one
+      const results = {
+        success: 0,
+        failed: 0,
+        errors: [] as Array<{ row: number; email: string; error: string }>
+      };
+
+      // Check if supabaseAdmin is available
+      if (!supabaseAdmin) {
+        throw new Error('Service role client not available. Please check configuration.');
+      }
+
+      for (let i = 0; i < csvData.length; i++) {
+        const row = csvData[i];
+        try {
+          // Generate a random password
+          const tempPassword = Math.random().toString(36).slice(-8) + "A1!";
+
+          // Create auth user using service role
+          const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
+            email: row.email,
+            password: tempPassword,
+            email_confirm: true,
+          });
+
+          if (authError) {
+            throw new Error(`Auth creation failed: ${authError.message}`);
+          }
+
+          if (!authData.user) {
+            throw new Error('Failed to create auth user');
+          }
+
+          // Create profile
+          const { error: profileError } = await supabase
+            .from("profiles")
+            .insert({
+              id: authData.user.id,
+              name: row.name,
+              email: row.email,
+              department: row.department || null,
+            });
+
+          if (profileError) {
+            throw new Error(`Profile creation failed: ${profileError.message}`);
+          }
+
+          // Create role
+          const { error: roleError } = await supabase
+            .from("user_roles")
+            .insert({
+              user_id: authData.user.id,
+              role: row.role.toLowerCase(),
+            });
+
+          if (roleError) {
+            throw new Error(`Role assignment failed: ${roleError.message}`);
+          }
+
+          // Create role-specific records
+          if (row.role.toLowerCase() === 'student') {
+            const { error: studentError } = await supabase
+              .from("students")
+              .insert({
+                user_id: authData.user.id,
+                roll_number: row.roll_number,
+                semester: row.semester ? parseInt(row.semester) : null,
+                enrollment_year: new Date().getFullYear(),
+              });
+
+            if (studentError) {
+              throw new Error(`Student record creation failed: ${studentError.message}`);
+            }
+          } else if (row.role.toLowerCase() === 'teacher') {
+            const { error: teacherError } = await supabase
+              .from("teachers")
+              .insert({
+                user_id: authData.user.id,
+                employee_id: row.employee_id,
+              });
+
+            if (teacherError) {
+              throw new Error(`Teacher record creation failed: ${teacherError.message}`);
+            }
+          }
+
+          results.success++;
+        } catch (error) {
+          results.failed++;
+          results.errors.push({
+            row: i + 2,
+            email: row.email,
+            error: error instanceof Error ? error.message : 'Unknown error'
+          });
+        }
+
+        // Add delay to avoid rate limits
+        if (i < csvData.length - 1) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+      }
+
       setImportResults(results);
       
       // Wait a moment for database to settle
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      await new Promise(resolve => setTimeout(resolve, 2000));
       
-      // Refresh users list with separate queries
-      const { data: profiles, error } = await supabase
-        .from("profiles")
-        .select(`
-          id,
-          name,
-          email,
-          department,
-          created_at
-        `)
-        .order("created_at", { ascending: false });
-
-      if (error) {
-        console.error('Error refreshing after import:', error);
-        throw error;
-      }
-
-      // Get roles separately
-      const { data: roles } = await supabase
-        .from("user_roles")
-        .select("user_id, role");
-
-      const roleMap = roles?.reduce((acc, role) => {
-        acc[role.user_id] = role.role;
-        return acc;
-      }, {} as Record<string, string>) || {};
-
-      const allUsers = profiles?.map((profile) => ({
-        id: profile.id,
-        name: profile.name || 'Unknown',
-        email: profile.email,
-        role: (roleMap[profile.id] || "student") as 'admin' | 'teacher' | 'student',
-        department: profile.department || 'Not specified',
-        created_at: profile.created_at,
-      })) || [];
-
-      setUsers(allUsers);
+      // Refresh users list
+      await refreshUsers();
 
       toast({
         title: "Import Complete",
-        description: `Successfully imported ${results.success} users. ${results.failed} failed.`,
+        description: `Successfully imported ${results.success} users${results.failed > 0 ? `. ${results.failed} failed.` : ''}`,
         variant: results.failed === 0 ? "default" : "destructive",
       });
 
@@ -204,11 +316,168 @@ const UserManagement = () => {
     }
   };
 
-  // Download CSV template
+  // Create user function
+  const handleCreateUser = async () => {
+    if (!addUserForm.name || !addUserForm.email) {
+      toast({
+        title: "Validation Error",
+        description: "Name and email are required",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(addUserForm.email)) {
+      toast({
+        title: "Validation Error",
+        description: "Invalid email format",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (addUserForm.role === 'student' && !addUserForm.rollNumber) {
+      toast({
+        title: "Validation Error",
+        description: "Roll number is required for students",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (addUserForm.role === 'teacher' && !addUserForm.employeeId) {
+      toast({
+        title: "Validation Error",
+        description: "Employee ID is required for teachers",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (addUserForm.semester && (isNaN(Number(addUserForm.semester)) || Number(addUserForm.semester) < 1 || Number(addUserForm.semester) > 8)) {
+      toast({
+        title: "Validation Error",
+        description: "Semester must be between 1 and 8",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setCreatingUser(true);
+    try {
+      // Check if supabaseAdmin is available
+      if (!supabaseAdmin) {
+        throw new Error('Service role client not available. Please check configuration.');
+      }
+
+      // Generate a random password
+      const tempPassword = Math.random().toString(36).slice(-8) + "A1!";
+
+      // Create auth user using service role
+      const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
+        email: addUserForm.email,
+        password: tempPassword,
+        email_confirm: true,
+      });
+
+      if (authError) {
+        throw new Error(`Auth creation failed: ${authError.message}`);
+      }
+
+      if (!authData.user) {
+        throw new Error('Failed to create auth user');
+      }
+
+      // Create profile using regular client (respects RLS)
+      const { error: profileError } = await supabase
+        .from("profiles")
+        .insert({
+          id: authData.user.id,
+          name: addUserForm.name,
+          email: addUserForm.email,
+          department: addUserForm.department || null,
+        });
+
+      if (profileError) {
+        throw new Error(`Profile creation failed: ${profileError.message}`);
+      }
+
+      // Create role using regular client
+      const { error: roleError } = await supabase
+        .from("user_roles")
+        .insert({
+          user_id: authData.user.id,
+          role: addUserForm.role.toLowerCase(),
+        });
+
+      if (roleError) {
+        throw new Error(`Role assignment failed: ${roleError.message}`);
+      }
+
+      // Create role-specific records using regular client
+      if (addUserForm.role.toLowerCase() === 'student') {
+        const { error: studentError } = await supabase
+          .from("students")
+          .insert({
+            user_id: authData.user.id,
+            roll_number: addUserForm.rollNumber,
+            semester: addUserForm.semester ? parseInt(addUserForm.semester) : null,
+            enrollment_year: new Date().getFullYear(),
+          });
+
+        if (studentError) {
+          throw new Error(`Student record creation failed: ${studentError.message}`);
+        }
+      } else if (addUserForm.role.toLowerCase() === 'teacher') {
+        const { error: teacherError } = await supabase
+          .from("teachers")
+          .insert({
+            user_id: authData.user.id,
+            employee_id: addUserForm.employeeId,
+          });
+
+        if (teacherError) {
+          throw new Error(`Teacher record creation failed: ${teacherError.message}`);
+        }
+      }
+
+      // Refresh users list
+      await refreshUsers();
+
+      // Reset form and close dialog
+      setAddUserForm({
+        name: "",
+        email: "",
+        role: "student",
+        department: "",
+        rollNumber: "",
+        employeeId: "",
+        semester: ""
+      });
+      setAddUserDialogOpen(false);
+
+      toast({
+        title: "User Created",
+        description: `${addUserForm.name} has been created successfully. Temporary password: ${tempPassword}`,
+      });
+
+    } catch (error) {
+      console.error('Error creating user:', error);
+      toast({
+        title: "Error Creating User",
+        description: error instanceof Error ? error.message : "Failed to create user",
+        variant: "destructive",
+      });
+    } finally {
+      setCreatingUser(false);
+    }
+  };
   const downloadTemplate = () => {
     const template = `name,email,role,department,roll_number,employee_id,semester
 John Student,john.student@kpt.edu,student,Computer Science,CS2024001,,1
-Jane Teacher,jane.teacher@kpt.edu,teacher,Computer Science,,EMP001,`;
+Jane Teacher,jane.teacher@kpt.edu,teacher,Computer Science,,EMP001,
+Admin User,admin@kpt.edu,admin,Administration,,,`;
 
     const element = document.createElement("a");
     element.setAttribute("href", "data:text/csv;charset=utf-8," + encodeURIComponent(template));
@@ -237,36 +506,34 @@ Jane Teacher,jane.teacher@kpt.edu,teacher,Computer Science,,EMP001,`;
     try {
       console.log('Deleting user:', user.id, user.name);
 
-      // Get current session
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) {
-        throw new Error('Not authenticated');
+      // Check if supabaseAdmin is available
+      if (!supabaseAdmin) {
+        throw new Error('Service role client not available. Please check configuration.');
       }
 
-      // Call delete edge function
-      const response = await fetch(`${SUPABASE_URL}/functions/v1/delete-user`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({ userId: user.id }),
-      });
+      // Delete from profiles first (will cascade to other tables)
+      const { error: profileError } = await supabase
+        .from("profiles")
+        .delete()
+        .eq("id", user.id);
 
-      if (!response.ok) {
-        const error = await response.text();
-        throw new Error(error || 'Delete failed');
+      if (profileError) {
+        throw new Error(`Profile deletion failed: ${profileError.message}`);
       }
 
-      const result = await response.json();
-      console.log('Delete result:', result);
+      // Delete from auth using service role
+      const { error: authError } = await supabaseAdmin.auth.admin.deleteUser(user.id);
+
+      if (authError) {
+        console.warn('Auth user deletion failed (may have been already deleted):', authError.message);
+      }
 
       // Refresh users list
       await refreshUsers();
 
       toast({
         title: "User Deleted",
-        description: result.message || `${user.name} has been deleted successfully`,
+        description: `${user.name} has been deleted successfully`,
       });
     } catch (error) {
       console.error('Error deleting user:', error);
@@ -346,9 +613,14 @@ Jane Teacher,jane.teacher@kpt.edu,teacher,Computer Science,,EMP001,`;
     }
 
     try {
+      // Check if supabaseAdmin is available
+      if (!supabaseAdmin) {
+        throw new Error('Service role client not available. Please check configuration.');
+      }
+
       const tempPassword = Math.random().toString(36).slice(-8) + "A1!";
       
-      const { error } = await supabase.auth.admin.updateUserById(
+      const { error } = await supabaseAdmin.auth.admin.updateUserById(
         user.id,
         { password: tempPassword }
       );
@@ -412,15 +684,10 @@ Jane Teacher,jane.teacher@kpt.edu,teacher,Computer Science,,EMP001,`;
       })) || [];
 
       setUsers(allUsers);
-      
-      toast({
-        title: "Users Refreshed",
-        description: `Found ${allUsers.length} users in the system`,
-      });
     } catch (error) {
       console.error('Error refreshing users:', error);
       toast({
-        title: "Error refreshing users",
+        title: "Error Refreshing Users",
         description: error instanceof Error ? error.message : "Failed to refresh users",
         variant: "destructive",
       });
@@ -456,7 +723,10 @@ Jane Teacher,jane.teacher@kpt.edu,teacher,Computer Science,,EMP001,`;
             >
               <Upload className="h-4 w-4 mr-1" /> {importing ? "Importing..." : "Bulk Import"}
             </Button>
-            <Button className="bg-accent text-accent-foreground hover:bg-accent/90">
+            <Button 
+              className="bg-accent text-accent-foreground hover:bg-accent/90"
+              onClick={() => setAddUserDialogOpen(true)}
+            >
               <Plus className="h-4 w-4 mr-1" /> Add User
             </Button>
           </div>
@@ -635,6 +905,102 @@ Jane Teacher,jane.teacher@kpt.edu,teacher,Computer Science,,EMP001,`;
                 Save Changes
               </Button>
             </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add User Dialog */}
+      <Dialog open={addUserDialogOpen} onOpenChange={setAddUserDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Add New User</DialogTitle>
+            <DialogDescription>
+              Create a new user account with role-specific information
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div>
+              <label className="text-sm font-medium">Name *</label>
+              <Input
+                value={addUserForm.name}
+                onChange={(e) => setAddUserForm({ ...addUserForm, name: e.target.value })}
+                placeholder="Enter full name"
+              />
+            </div>
+            <div>
+              <label className="text-sm font-medium">Email *</label>
+              <Input
+                type="email"
+                value={addUserForm.email}
+                onChange={(e) => setAddUserForm({ ...addUserForm, email: e.target.value })}
+                placeholder="Enter email address"
+              />
+            </div>
+            <div>
+              <label className="text-sm font-medium">Role *</label>
+              <select
+                value={addUserForm.role}
+                onChange={(e) => setAddUserForm({ ...addUserForm, role: e.target.value as 'admin' | 'teacher' | 'student' })}
+                className="w-full p-2 border rounded-md"
+              >
+                <option value="student">Student</option>
+                <option value="teacher">Teacher</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-sm font-medium">Department</label>
+              <Input
+                value={addUserForm.department}
+                onChange={(e) => setAddUserForm({ ...addUserForm, department: e.target.value })}
+                placeholder="Enter department (optional)"
+              />
+            </div>
+            {addUserForm.role === 'student' && (
+              <>
+                <div>
+                  <label className="text-sm font-medium">Roll Number *</label>
+                  <Input
+                    value={addUserForm.rollNumber}
+                    onChange={(e) => setAddUserForm({ ...addUserForm, rollNumber: e.target.value })}
+                    placeholder="Enter roll number"
+                  />
+                </div>
+                <div>
+                  <label className="text-sm font-medium">Semester</label>
+                  <Input
+                    type="number"
+                    min="1"
+                    max="8"
+                    value={addUserForm.semester}
+                    onChange={(e) => setAddUserForm({ ...addUserForm, semester: e.target.value })}
+                    placeholder="Enter semester (1-8)"
+                  />
+                </div>
+              </>
+            )}
+            {addUserForm.role === 'teacher' && (
+              <div>
+                <label className="text-sm font-medium">Employee ID *</label>
+                <Input
+                  value={addUserForm.employeeId}
+                  onChange={(e) => setAddUserForm({ ...addUserForm, employeeId: e.target.value })}
+                  placeholder="Enter employee ID"
+                />
+              </div>
+            )}
+          </div>
+          <div className="flex justify-end gap-2 mt-6">
+            <Button variant="outline" onClick={() => setAddUserDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button 
+              onClick={handleCreateUser}
+              disabled={creatingUser}
+              className="bg-accent text-accent-foreground hover:bg-accent/90"
+            >
+              {creatingUser ? "Creating..." : "Create User"}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>

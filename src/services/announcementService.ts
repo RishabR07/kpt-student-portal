@@ -13,10 +13,14 @@ export interface AnnouncementInput {
  */
 export async function createAnnouncement(input: AnnouncementInput) {
   try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw new Error("Not authenticated");
+
     const teacherId = await getTeacherId();
     if (!teacherId) throw new Error("Not a teacher");
 
     const { error } = await supabase.from("announcements").insert({
+      announced_by: user.id,
       teacher_id: teacherId,
       subject_id: input.subjectId || null,
       title: input.title,
@@ -40,10 +44,15 @@ export async function getTeacherAnnouncements() {
     const teacherId = await getTeacherId();
     if (!teacherId) throw new Error("Not a teacher");
 
+    // Show:
+    // 1) teacher's own announcements (any target_role)
+    // 2) global/teacher-targeted announcements (including admin posts)
+    const orFilter = `teacher_id.eq.${teacherId},target_role.in.(all,teacher)`;
+
     const { data, error } = await supabase
       .from("announcements")
       .select("*, subjects(name, code)")
-      .eq("teacher_id", teacherId)
+      .or(orFilter)
       .order("created_at", { ascending: false });
 
     if (error) throw error;

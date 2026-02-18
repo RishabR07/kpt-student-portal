@@ -4,7 +4,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Users, BookOpen, Loader2, Trash2 } from "lucide-react";
 import { AddSubjectDialog } from "@/components/AddSubjectDialog";
-import { BulkEnrollDialog } from "@/components/BulkEnrollDialog";
 import { getTeacherSubjects, deleteSubject } from "@/services/subjectService";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 
@@ -136,12 +135,6 @@ const TeacherSubjects = () => {
                       )}
                     </Button>
                   </div>
-                  <BulkEnrollDialog
-                    subjectId={sub.id}
-                    subjectCode={sub.code}
-                    subjectName={sub.name}
-                    onSuccess={() => loadSubjects()}
-                  />
                 </div>
               </CardContent>
             </Card>

@@ -3,7 +3,7 @@ import { supabase } from "@/lib/supabase";
 export interface MarkEntry {
   studentId: string;
   subjectId: string;
-  assessmentType: string;
+  assessment: string;  // Changed from assessmentType to assessment
   maxMarks: number;
   obtainedMarks: number;
 }
@@ -13,19 +13,30 @@ export interface MarkEntry {
  */
 export async function saveMarks(marks: MarkEntry[]) {
   try {
+    console.log('Saving marks:', marks);
+    
     const rows = marks.map(m => ({
       student_id: m.studentId,
       subject_id: m.subjectId,
-      assessment_type: m.assessmentType,
+      assessment: m.assessment,  // Changed from assessmentType to assessment
       max_marks: m.maxMarks,
       obtained_marks: m.obtainedMarks,
     }));
 
-    const { error } = await supabase
-      .from("marks")
-      .upsert(rows, { onConflict: "student_id,subject_id,assessment_type" });
+    console.log('Prepared rows for upsert:', rows);
 
-    if (error) throw error;
+    const { data, error } = await supabase
+      .from("marks")
+      .upsert(rows, { onConflict: "student_id,subject_id,assessment" });  // Updated conflict constraint
+
+    console.log('Upsert result:', { data, error });
+
+    if (error) {
+      console.error('Supabase error details:', error);
+      throw error;
+    }
+    
+    console.log('Marks saved successfully');
     return { success: true };
   } catch (error) {
     console.error("Error saving marks:", error);
@@ -44,7 +55,7 @@ export async function getMarks(subjectId: string, assessmentType?: string) {
       .eq("subject_id", subjectId);
 
     if (assessmentType) {
-      query = query.eq("assessment_type", assessmentType);
+      query = query.eq("assessment", assessmentType);  // Changed from assessment_type to assessment
     }
 
     const { data, error } = await query;

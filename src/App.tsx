@@ -26,7 +26,6 @@ import StudentAttendance from "./pages/student/StudentAttendance";
 import StudentMarks from "./pages/student/StudentMarks";
 import StudentAnnouncements from "./pages/student/StudentAnnouncements";
 import StudentEvents from "./pages/student/StudentEvents";
-import Enrollment from "./pages/student/Enrollment";
 import NotFound from "./pages/NotFound";
 
 const queryClient = new QueryClient();
@@ -68,7 +67,6 @@ const App = () => (
                 <Route path="marks" element={<StudentMarks />} />
                 <Route path="announcements" element={<StudentAnnouncements />} />
                 <Route path="events" element={<StudentEvents />} />
-                <Route path="enrollment" element={<Enrollment />} />
               </Route>
 
               <Route path="*" element={<NotFound />} />

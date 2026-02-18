@@ -5,6 +5,7 @@ import PageHeader from "@/components/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useAuth } from "@/contexts/AuthContext";
 import { fetchStudentDashboardData, type StudentData } from "@/services/studentService";
+import { ChangePasswordDialog } from "@/components/ChangePasswordDialog";
 
 const StudentDashboard = () => {
   const { user } = useAuth();
@@ -59,7 +60,11 @@ const StudentDashboard = () => {
 
   return (
     <div>
-      <PageHeader title="Student Dashboard" description={`Welcome back, ${user?.name}`} />
+      <PageHeader 
+        title="Student Dashboard" 
+        description={`Welcome back, ${user?.name}`}
+        actions={<ChangePasswordDialog />}
+      />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <StatCard title="Attendance Rate" value={`${dashboardData.attendanceRate}%`} icon={Calendar} variant="accent" />

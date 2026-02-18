@@ -32,7 +32,6 @@ const teacherNav = [
 
 const studentNav = [
   { title: "Dashboard", url: "/student", icon: LayoutDashboard },
-  { title: "Enrollment", url: "/student/enrollment", icon: Users2 },
   { title: "Marks", url: "/student/marks", icon: Award },
   { title: "Attendance", url: "/student/attendance", icon: Calendar },
   { title: "Events", url: "/student/events", icon: CalendarIcon },

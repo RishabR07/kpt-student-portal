@@ -1,4 +1,4 @@
-import { supabase } from "@/lib/supabase";
+import { supabase, supabaseAdmin } from "@/lib/supabase";
 
 export interface EnrolledStudent {
   studentId: string; // students.id
@@ -86,33 +86,59 @@ export async function getEnrolledStudents(subjectId: string): Promise<EnrolledSt
 
   // Get profiles
   const userIds = students.map((s: { id: string; user_id: string; roll_number: string }) => s.user_id);
-  console.log('Student user IDs:', userIds);
-  
   const { data: profiles, error: profileError } = await supabase
     .from("profiles")
     .select("id, name, email")
     .in("id", userIds);
 
-  console.log('Profiles query result:', { profiles, profileError });
-
-  if (profileError || !profiles) {
-    console.error('Profile query failed:', profileError);
+  if (profileError) {
     return [];
+  }
+
+  let hydratedProfiles = profiles || [];
+  const existingProfileIds = new Set(hydratedProfiles.map((p) => p.id));
+  const missingUserIds = userIds.filter((id) => !existingProfileIds.has(id));
+
+  // Backfill missing profiles from auth metadata/email when service role client is available.
+  if (missingUserIds.length > 0 && supabaseAdmin) {
+    for (const missingUserId of missingUserIds) {
+      try {
+        const { data: authUserData, error: authUserError } = await supabaseAdmin.auth.admin.getUserById(missingUserId);
+        if (authUserError || !authUserData?.user) continue;
+
+        const inferredName =
+          authUserData.user.user_metadata?.name ||
+          (authUserData.user.email ? authUserData.user.email.split("@")[0] : "Unknown");
+
+        const { error: upsertError } = await supabaseAdmin
+          .from("profiles")
+          .upsert(
+            {
+              id: missingUserId,
+              name: inferredName,
+              email: authUserData.user.email || `${missingUserId}@unknown.local`,
+            },
+            { onConflict: "id" }
+          );
+
+        if (!upsertError) {
+          hydratedProfiles.push({
+            id: missingUserId,
+            name: inferredName,
+            email: authUserData.user.email || "",
+          });
+        }
+      } catch {
+        // ignore individual fallback failures
+      }
+    }
   }
 
   // Merge data
   const result = students.map((s: { id: string; user_id: string; roll_number: string }) => {
-    const profile = profiles.find(p => p.id === s.user_id);
-    console.log(`Matching student ${s.id} with user_id ${s.user_id}:`, profile);
-    
-    // If profile name is missing, try to get it from auth metadata
+    const profile = hydratedProfiles.find((p) => p.id === s.user_id);
     const studentName = profile?.name || "Unknown";
-    if (studentName === "Unknown") {
-      // Fallback: try to get name from auth users metadata
-      // This is a temporary fix - ideally all profiles should have names
-      console.log(`Profile name missing for user ${s.user_id}, attempting fallback`);
-    }
-    
+
     return {
       studentId: s.id,
       userId: s.user_id,
@@ -122,6 +148,5 @@ export async function getEnrolledStudents(subjectId: string): Promise<EnrolledSt
     };
   }).sort((a, b) => a.rollNumber.localeCompare(b.rollNumber));
 
-  console.log('Final enrolled students result:', result);
   return result;
 }

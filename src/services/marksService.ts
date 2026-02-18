@@ -8,35 +8,59 @@ export interface MarkEntry {
   obtainedMarks: number;
 }
 
+function mapAssessmentToExamType(assessment: string): "internals" | "midterm" | "assignment" | "final" {
+  const value = assessment.toLowerCase();
+  if (value.includes("assignment")) return "assignment";
+  if (value.includes("mid")) return "midterm";
+  if (value.includes("end") || value.includes("final")) return "final";
+  return "internals";
+}
+
 /**
  * Save or update marks for students (upsert)
  */
 export async function saveMarks(marks: MarkEntry[]) {
   try {
-    console.log('Saving marks:', marks);
-    
-    const rows = marks.map(m => ({
+    const modernRows = marks.map(m => ({
       student_id: m.studentId,
       subject_id: m.subjectId,
-      assessment: m.assessment,  // Changed from assessmentType to assessment
+      assessment: m.assessment,
       max_marks: m.maxMarks,
       obtained_marks: m.obtainedMarks,
     }));
 
-    console.log('Prepared rows for upsert:', rows);
-
-    const { data, error } = await supabase
+    const { error: modernError } = await supabase
       .from("marks")
-      .upsert(rows, { onConflict: "student_id,subject_id,assessment" });  // Updated conflict constraint
+      .upsert(modernRows, { onConflict: "student_id,subject_id,assessment" });
 
-    console.log('Upsert result:', { data, error });
-
-    if (error) {
-      console.error('Supabase error details:', error);
-      throw error;
+    if (!modernError) {
+      return { success: true };
     }
-    
-    console.log('Marks saved successfully');
+
+    // Fallback for legacy schema:
+    // marks(student_id, subject_id, exam_type, marks_obtained, total_marks, percentage)
+    const legacyRows = marks.map((m) => {
+      const totalMarks = Number(m.maxMarks);
+      const obtained = Number(m.obtainedMarks);
+      const percentage = totalMarks > 0 ? (obtained / totalMarks) * 100 : 0;
+      return {
+        student_id: m.studentId,
+        subject_id: m.subjectId,
+        exam_type: mapAssessmentToExamType(m.assessment),
+        marks_obtained: obtained,
+        total_marks: totalMarks,
+        percentage: Number(percentage.toFixed(2)),
+      };
+    });
+
+    const { error: legacyError } = await supabase
+      .from("marks")
+      .upsert(legacyRows, { onConflict: "student_id,subject_id,exam_type" });
+
+    if (legacyError) {
+      throw legacyError;
+    }
+
     return { success: true };
   } catch (error) {
     console.error("Error saving marks:", error);
@@ -49,18 +73,42 @@ export async function saveMarks(marks: MarkEntry[]) {
  */
 export async function getMarks(subjectId: string, assessmentType?: string) {
   try {
+    const modernAssessment = assessmentType || "";
+    const legacyExamType = assessmentType ? mapAssessmentToExamType(assessmentType) : "";
+
     let query = supabase
       .from("marks")
       .select("*")
       .eq("subject_id", subjectId);
 
     if (assessmentType) {
-      query = query.eq("assessment", assessmentType);  // Changed from assessment_type to assessment
+      query = query.eq("assessment", modernAssessment);
     }
 
-    const { data, error } = await query;
-    if (error) throw error;
-    return { success: true, data: data || [] };
+    const { data: modernData, error: modernError } = await query;
+    if (!modernError) {
+      return { success: true, data: modernData || [] };
+    }
+
+    let legacyQuery = supabase
+      .from("marks")
+      .select("*")
+      .eq("subject_id", subjectId);
+
+    if (assessmentType) {
+      legacyQuery = legacyQuery.eq("exam_type", legacyExamType);
+    }
+
+    const { data: legacyData, error: legacyError } = await legacyQuery;
+    if (legacyError) throw legacyError;
+
+    const mapped = (legacyData || []).map((row: any) => ({
+      ...row,
+      obtained_marks: row.marks_obtained,
+      max_marks: row.total_marks,
+    }));
+
+    return { success: true, data: mapped };
   } catch (error) {
     console.error("Error fetching marks:", error);
     return { success: false, data: [], error: error instanceof Error ? error.message : "Failed" };

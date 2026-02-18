@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Users, BookOpen, Loader2, Trash2 } from "lucide-react";
 import { AddSubjectDialog } from "@/components/AddSubjectDialog";
+import { SubjectDetailsDialog } from "@/components/SubjectDetailsDialog";
 import { getTeacherSubjects, deleteSubject } from "@/services/subjectService";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 
@@ -118,22 +119,11 @@ const TeacherSubjects = () => {
                 </div>
                 <div className="flex flex-col gap-2">
                   <div className="flex gap-2">
-                    <Button variant="outline" size="sm" className="flex-1 text-xs">
-                      View Details
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="flex-1 text-xs text-destructive hover:text-destructive"
-                      onClick={() => handleDeleteSubject(sub.id)}
-                      disabled={deletingId === sub.id}
-                    >
-                      {deletingId === sub.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
-                      )}
-                    </Button>
+                    <SubjectDetailsDialog 
+                      subject={sub} 
+                      onDelete={handleDeleteSubject}
+                      deletingId={deletingId}
+                    />
                   </div>
                 </div>
               </CardContent>

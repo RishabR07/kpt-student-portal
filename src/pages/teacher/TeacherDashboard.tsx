@@ -5,6 +5,7 @@ import PageHeader from "@/components/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { getTeacherDashboardData, getTeacherInfo, type TeacherDashboardData } from "@/services/teacherDashboardService";
+import { ChangePasswordDialog } from "@/components/ChangePasswordDialog";
 
 const TeacherDashboard = () => {
   const [loading, setLoading] = useState(true);
@@ -41,7 +42,11 @@ const TeacherDashboard = () => {
 
   return (
     <div>
-      <PageHeader title="Teacher Dashboard" description={`Welcome back, ${teacherName}`} />
+      <PageHeader 
+        title="Teacher Dashboard" 
+        description={`Welcome back, ${teacherName}`}
+        actions={<ChangePasswordDialog />}
+      />
 
       {loading ? (
         <div className="flex items-center justify-center py-12">

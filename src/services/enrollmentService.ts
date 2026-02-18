@@ -15,6 +15,36 @@ export function parseEnrollmentCSV(csvText: string): {
   data: StudentEnrollmentData[];
   errors: string[];
 } {
+  const normalizeDate = (value: string): string | null => {
+    const input = value.trim();
+    if (!input) return null;
+
+    // Already ISO-like date
+    if (/^\d{4}-\d{2}-\d{2}$/.test(input)) {
+      return input;
+    }
+
+    // dd-mm-yyyy or dd/mm/yyyy
+    const dmyMatch = input.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    if (dmyMatch) {
+      const day = dmyMatch[1].padStart(2, "0");
+      const month = dmyMatch[2].padStart(2, "0");
+      const year = dmyMatch[3];
+      const iso = `${year}-${month}-${day}`;
+      const parsed = new Date(`${iso}T00:00:00Z`);
+      if (!Number.isNaN(parsed.getTime())) return iso;
+      return null;
+    }
+
+    // Last fallback: Date parser for other valid formats
+    const parsed = new Date(input);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString().split("T")[0];
+    }
+
+    return null;
+  };
+
   const detectDelimiter = (line: string): string => {
     const tabCount = (line.match(/\t/g) || []).length;
     const commaCount = (line.match(/,/g) || []).length;
@@ -84,10 +114,16 @@ export function parseEnrollmentCSV(csvText: string): {
       completed: "completed",
     };
 
+    const normalizedDate = normalizeDate(record.enrollmentdate || "");
+    if (record.enrollmentdate && !normalizedDate) {
+      errors.push(`Row ${lines[i].sourceLine}: Invalid enrollmentDate format: ${record.enrollmentdate}`);
+      continue;
+    }
+
     data.push({
       studentEmail: studentEmail,
       subjectCode: record.subjectcode,
-      enrollmentDate: record.enrollmentdate || new Date().toISOString().split('T')[0],
+      enrollmentDate: normalizedDate || new Date().toISOString().split('T')[0],
       status: statusMap[normalizedStatus] || "enrolled",
     });
   }
@@ -104,6 +140,137 @@ export interface EnrollmentResult {
     subject: string;
     error: string;
   }[];
+}
+
+function looksLikeAlreadyExistsError(message: string): boolean {
+  const value = message.toLowerCase();
+  return value.includes("already") && (value.includes("registered") || value.includes("exists"));
+}
+
+async function createStudentsViaAdminClient(
+  students: Array<{
+    name: string;
+    email: string;
+    password?: string;
+    department?: string;
+    rollNumber?: string;
+    semester?: number;
+  }>
+): Promise<{ success: boolean; results: Array<{ email: string; success: boolean; userId?: string; error?: string }> }> {
+  if (!supabaseAdmin) {
+    return { success: false, results: students.map((s) => ({ email: s.email, success: false, error: "Admin client not available" })) };
+  }
+
+  const results: Array<{ email: string; success: boolean; userId?: string; error?: string }> = [];
+
+  for (const student of students) {
+    const normalizedEmail = student.email.trim().toLowerCase();
+    try {
+      let resolvedUserId: string | null = null;
+
+      const { data: authUser, error: authError } = await supabaseAdmin.auth.admin.createUser({
+        email: normalizedEmail,
+        password: student.password || Math.random().toString(36).slice(-8),
+        email_confirm: true,
+        user_metadata: { name: student.name, role: "student" },
+      });
+
+      if (authError) {
+        if (looksLikeAlreadyExistsError(authError.message || "")) {
+          const { data: existingProfile } = await supabaseAdmin
+            .from("profiles")
+            .select("id")
+            .eq("email", normalizedEmail)
+            .maybeSingle();
+          resolvedUserId = existingProfile?.id || null;
+        }
+
+        if (!resolvedUserId) {
+          results.push({
+            email: normalizedEmail,
+            success: false,
+            error: `User creation failed: ${authError.message || "Unknown error"}`,
+          });
+          continue;
+        }
+      } else {
+        resolvedUserId = authUser.user?.id || null;
+      }
+
+      if (!resolvedUserId) {
+        results.push({
+          email: normalizedEmail,
+          success: false,
+          error: "User creation failed: Unable to resolve user id",
+        });
+        continue;
+      }
+
+      const { error: profileError } = await supabaseAdmin
+        .from("profiles")
+        .upsert(
+          {
+            id: resolvedUserId,
+            name: student.name,
+            email: normalizedEmail,
+            department: student.department || "General",
+          },
+          { onConflict: "id" }
+        );
+      if (profileError) {
+        results.push({ email: normalizedEmail, success: false, error: `Profile creation failed: ${profileError.message}` });
+        continue;
+      }
+
+      const { data: existingRole } = await supabaseAdmin
+        .from("user_roles")
+        .select("user_id")
+        .eq("user_id", resolvedUserId)
+        .maybeSingle();
+      const { error: roleError } = existingRole
+        ? await supabaseAdmin.from("user_roles").update({ role: "student" }).eq("user_id", resolvedUserId)
+        : await supabaseAdmin.from("user_roles").insert({ user_id: resolvedUserId, role: "student" });
+      if (roleError) {
+        results.push({ email: normalizedEmail, success: false, error: `Role assignment failed: ${roleError.message}` });
+        continue;
+      }
+
+      const { data: existingStudent } = await supabaseAdmin
+        .from("students")
+        .select("id")
+        .eq("user_id", resolvedUserId)
+        .maybeSingle();
+      const { error: studentError } = existingStudent
+        ? await supabaseAdmin
+            .from("students")
+            .update({
+              roll_number: student.rollNumber || `AUTO${Date.now().toString().slice(-6)}`,
+              semester: student.semester || 1,
+              enrollment_year: new Date().getFullYear(),
+            })
+            .eq("id", existingStudent.id)
+        : await supabaseAdmin.from("students").insert({
+            user_id: resolvedUserId,
+            roll_number: student.rollNumber || `AUTO${Date.now().toString().slice(-6)}`,
+            semester: student.semester || 1,
+            enrollment_year: new Date().getFullYear(),
+          });
+      if (studentError) {
+        results.push({ email: normalizedEmail, success: false, error: `Student record creation failed: ${studentError.message}` });
+        continue;
+      }
+
+      results.push({ email: normalizedEmail, success: true, userId: resolvedUserId });
+    } catch (error) {
+      results.push({
+        email: normalizedEmail,
+        success: false,
+        error: error instanceof Error ? error.message : "Unknown error",
+      });
+    }
+  }
+
+  return { success: true, results };
 }
 
 /**
@@ -166,50 +333,53 @@ export async function bulkEnrollStudents(
       semester: 1
     }));
 
-    const response = await fetch(`${SUPABASE_URL}/functions/v1/bulk-create-students`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${session.access_token}`,
-      },
-      body: JSON.stringify({ students: usersToCreate }),
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error('Edge function response:', {
-        status: response.status,
-        statusText: response.statusText,
-        error: errorText,
-        headers: Object.fromEntries(response.headers.entries())
-      });
-      return {
-        success: 0,
-        failed: enrollments.length,
-        errors: enrollments.map((e, i) => ({
-          row: i + 2,
-          email: e.studentEmail,
-          subject: e.subjectCode,
-          error: `Edge function failed (${response.status}): ${errorText}`,
-        })),
-      };
-    }
-
-    let createResult;
+    let createResult: { success: boolean; results: Array<{ email: string; success: boolean; userId?: string; error?: string }>; error?: string };
     try {
-      createResult = await response.json();
-    } catch (parseError) {
-      console.error('Failed to parse edge function response:', parseError);
-      return {
-        success: 0,
-        failed: enrollments.length,
-        errors: enrollments.map((e, i) => ({
-          row: i + 2,
-          email: e.studentEmail,
-          subject: e.subjectCode,
-          error: `Response parsing failed: ${parseError.message}`,
-        })),
-      };
+      const response = await fetch(`${SUPABASE_URL}/functions/v1/bulk-create-students`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ students: usersToCreate }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        const fallbackResult = await createStudentsViaAdminClient(usersToCreate);
+        if (fallbackResult.success) {
+          createResult = fallbackResult;
+        } else {
+          return {
+            success: 0,
+            failed: enrollments.length,
+            errors: enrollments.map((e, i) => ({
+              row: i + 2,
+              email: e.studentEmail,
+              subject: e.subjectCode,
+              error: `Edge function failed (${response.status}): ${errorText}`,
+            })),
+          };
+        }
+      } else {
+        createResult = await response.json();
+      }
+    } catch (fetchError) {
+      const fallbackResult = await createStudentsViaAdminClient(usersToCreate);
+      if (fallbackResult.success) {
+        createResult = fallbackResult;
+      } else {
+        return {
+          success: 0,
+          failed: enrollments.length,
+          errors: enrollments.map((e, i) => ({
+            row: i + 2,
+            email: e.studentEmail,
+            subject: e.subjectCode,
+            error: fetchError instanceof Error ? fetchError.message : "Failed to call bulk-create-students",
+          })),
+        };
+      }
     }
 
     if (!createResult.success) {

@@ -5,9 +5,6 @@ namespace KptApi;
 
 /**
  * Loads server-side configuration.
- *
- * Prefer real environment variables when available. Otherwise, allow a local
- * `config.local.php` (not committed) that returns an array like config.example.php.
  */
 function config(): array {
   static $cached = null;
@@ -16,7 +13,6 @@ function config(): array {
   $localPath = __DIR__ . '/config.local.php';
   $local = [];
   if (file_exists($localPath)) {
-    /** @var array $loaded */
     $loaded = require $localPath;
     if (is_array($loaded)) $local = $loaded;
   }
@@ -35,9 +31,9 @@ function config(): array {
     'MYSQL_DATABASE' => (string) $get('MYSQL_DATABASE', ''),
     'API_CORS_ORIGIN' => (string) $get('API_CORS_ORIGIN', ''),
     'JWT_SECRET' => (string) $get('JWT_SECRET', ''),
+    'CLERK_SECRET_KEY' => (string) $get('CLERK_SECRET_KEY', ''),
   ];
 
   $cached = $cfg;
   return $cfg;
 }
-

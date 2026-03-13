@@ -62,8 +62,39 @@ function route(): void {
 }
 
 function requireAuth(?string $requiredRole = null): array {
+  // Try Clerk JWT first, then fall back to legacy HS256 JWT
+  $clerkUserId = authenticateRequest();
+
+  if ($clerkUserId) {
+    // Clerk-authenticated: look up user in MySQL by clerk_user_id or id
+    $pdo = db();
+    $stmt = $pdo->prepare('SELECT p.id, p.name, p.email, p.department, ur.role
+                           FROM profiles p
+                           LEFT JOIN user_roles ur ON ur.user_id = p.id
+                           WHERE p.id = ? LIMIT 1');
+    $stmt->execute([$clerkUserId]);
+    $row = $stmt->fetch();
+
+    if (!$row) {
+      // Auto-create profile stub for new Clerk users
+      json(['error' => 'User profile not found. Ask admin to create your profile.'], 404);
+    }
+
+    $user = [
+      'id' => (string) ($row['id'] ?? $clerkUserId),
+      'email' => (string) ($row['email'] ?? ''),
+      'name' => (string) ($row['name'] ?? ''),
+      'role' => (string) ($row['role'] ?? 'student'),
+      'department' => $row['department'] ?? null,
+    ];
+
+    if ($requiredRole && $user['role'] !== $requiredRole) json(['error' => 'Forbidden'], 403);
+    return ['user' => $user, 'payload' => []];
+  }
+
+  // Legacy HS256 JWT fallback
   $cfg = config();
-  if (empty($cfg['JWT_SECRET'])) json(['error' => 'Server misconfigured: JWT_SECRET missing'], 500);
+  if (empty($cfg['JWT_SECRET'])) json(['error' => 'Server misconfigured'], 500);
 
   $token = bearerToken();
   if (!$token) json(['error' => 'Unauthorized'], 401);

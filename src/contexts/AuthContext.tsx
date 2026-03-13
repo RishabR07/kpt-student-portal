@@ -1,18 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from "react";
+import { useUser, useClerk, useAuth as useClerkAuth } from "@clerk/clerk-react";
 import { User, UserRole } from "@/types";
-import type { Session } from "@supabase/supabase-js";
-import {
-  fetchUserProfile,
-  getCurrentSession,
-  loginWithEmailPassword,
-  logoutUser,
-  signupWithEmailPassword,
-  subscribeToAuthChanges,
-} from "@/services/authService";
+import { apiFetch, isApiMode, setAuthToken } from "@/lib/apiClient";
 
 interface AuthContextType {
   user: User | null;
-  session: Session | null;
   login: (email: string, password: string) => Promise<{ error: string | null }>;
   signup: (email: string, password: string, name: string, role: UserRole, department?: string) => Promise<{ error: string | null }>;
   logout: () => Promise<void>;
@@ -23,74 +15,87 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
+  const { isLoaded, isSignedIn, user: clerkUser } = useUser();
+  const { signOut } = useClerk();
+  const { getToken } = useClerkAuth();
   const [user, setUser] = useState<User | null>(null);
-  const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
 
+  // Sync Clerk user to our app user
   useEffect(() => {
-    // Set up auth state listener FIRST
-    const { data: { subscription } } = subscribeToAuthChanges(
-      async (event, newSession) => {
-        setSession(newSession);
-        if (newSession?.user) {
-          // Use setTimeout to avoid Supabase client deadlock
-          setTimeout(async () => {
-            const result = await fetchUserProfile(newSession.user.id);
-            setUser(result.data as User | null);
-            setLoading(false);
-          }, 0);
-        } else {
-          setUser(null);
-          setLoading(false);
+    if (!isLoaded) return;
+
+    const syncUser = async () => {
+      if (!isSignedIn || !clerkUser) {
+        setUser(null);
+        setAuthToken(null);
+        setLoading(false);
+        return;
+      }
+
+      try {
+        // Get Clerk JWT token for API calls
+        const token = await getToken();
+        if (token) {
+          setAuthToken(token);
         }
+
+        if (isApiMode) {
+          // Fetch user profile from PHP backend
+          try {
+            const { user: apiUser } = await apiFetch<{ user: User }>("/api/auth/me");
+            setUser(apiUser);
+          } catch {
+            // If API fails, use Clerk metadata
+            const role = (clerkUser.publicMetadata?.role as UserRole) || "student";
+            setUser({
+              id: clerkUser.id,
+              name: clerkUser.fullName || clerkUser.firstName || "User",
+              email: clerkUser.primaryEmailAddress?.emailAddress || "",
+              role,
+              department: (clerkUser.publicMetadata?.department as string) || undefined,
+            });
+          }
+        } else {
+          // No API mode — use Clerk metadata directly
+          const role = (clerkUser.publicMetadata?.role as UserRole) || "student";
+          setUser({
+            id: clerkUser.id,
+            name: clerkUser.fullName || clerkUser.firstName || "User",
+            email: clerkUser.primaryEmailAddress?.emailAddress || "",
+            role,
+            department: (clerkUser.publicMetadata?.department as string) || undefined,
+          });
+        }
+      } catch (err) {
+        console.error("Error syncing user:", err);
+        setUser(null);
+      } finally {
+        setLoading(false);
       }
-    );
+    };
 
-    // THEN check existing session
-    getCurrentSession().then(async ({ data: existingSession }) => {
-      setSession(existingSession);
-      if (existingSession?.user) {
-        const result = await fetchUserProfile(existingSession.user.id);
-        setUser(result.data as User | null);
-      }
-      setLoading(false);
-    });
+    syncUser();
+  }, [isLoaded, isSignedIn, clerkUser, getToken]);
 
-    return () => subscription.unsubscribe();
-  }, []);
-
-  const login = async (email: string, password: string) => {
-    const { error } = await loginWithEmailPassword(email, password);
-    if (!error) {
-      const { data: newSession } = await getCurrentSession();
-      setSession(newSession as Session | null);
-      const userId = (newSession as unknown as { user?: { id?: string } })?.user?.id;
-      const result = await fetchUserProfile(userId || "");
-      setUser(result.data as User | null);
-    }
-    return { error };
+  const login = async (_email: string, _password: string) => {
+    // With Clerk, login is handled by the Clerk components
+    // This is kept for API compatibility but shouldn't be called directly
+    return { error: "Use Clerk sign-in components instead" };
   };
 
-  const signup = async (email: string, password: string, name: string, role: UserRole, department?: string) => {
-    const { error } = await signupWithEmailPassword({ email, password, name, role, department });
-    if (!error) {
-      const { data: newSession } = await getCurrentSession();
-      setSession(newSession as Session | null);
-      const userId = (newSession as unknown as { user?: { id?: string } })?.user?.id;
-      const result = await fetchUserProfile(userId || "");
-      setUser(result.data as User | null);
-    }
-    return { error };
+  const signup = async (_email: string, _password: string, _name: string, _role: UserRole, _department?: string) => {
+    return { error: "Use Clerk sign-up components instead" };
   };
 
   const logout = async () => {
-    await logoutUser();
+    await signOut();
     setUser(null);
-    setSession(null);
+    setAuthToken(null);
   };
 
   return (
-    <AuthContext.Provider value={{ user, session, login, signup, logout, isAuthenticated: !!user, loading }}>
+    <AuthContext.Provider value={{ user, login, signup, logout, isAuthenticated: !!user, loading }}>
       {children}
     </AuthContext.Provider>
   );

@@ -60,7 +60,7 @@ const StudentAnnouncements = () => {
           }
         }
 
-        const hydrated = rows.map((a: Announcement) => ({
+        const hydrated = rows.map((a: any) => ({
           ...a,
           profiles: a.announced_by ? { name: profileNameMap.get(a.announced_by) || "Admin" } : undefined,
         }));

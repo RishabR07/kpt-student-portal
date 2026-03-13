@@ -61,16 +61,32 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const login = async (email: string, password: string) => {
     const { error } = await loginWithEmailPassword(email, password);
+    if (!error) {
+      const { data: newSession } = await getCurrentSession();
+      setSession(newSession as Session | null);
+      const userId = (newSession as unknown as { user?: { id?: string } })?.user?.id;
+      const result = await fetchUserProfile(userId || "");
+      setUser(result.data as User | null);
+    }
     return { error };
   };
 
   const signup = async (email: string, password: string, name: string, role: UserRole, department?: string) => {
     const { error } = await signupWithEmailPassword({ email, password, name, role, department });
+    if (!error) {
+      const { data: newSession } = await getCurrentSession();
+      setSession(newSession as Session | null);
+      const userId = (newSession as unknown as { user?: { id?: string } })?.user?.id;
+      const result = await fetchUserProfile(userId || "");
+      setUser(result.data as User | null);
+    }
     return { error };
   };
 
   const logout = async () => {
     await logoutUser();
+    setUser(null);
+    setSession(null);
   };
 
   return (

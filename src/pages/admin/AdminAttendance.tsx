@@ -7,13 +7,15 @@ import { Badge } from "@/components/ui/badge";
 import { Download, Calendar, Users, UserX } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useToast } from "@/hooks/use-toast";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
 
 interface AttendanceRecord {
   id: string;
   student_name: string;
   subject_name: string;
   date: string;
-  status: 'present' | 'absent';
+  status: "present" | "absent" | "leave";
 }
 
 interface AttendanceStats {
@@ -24,16 +26,21 @@ interface AttendanceStats {
 
 interface AttendanceData {
   id: string;
-  date: string;
-  status: 'present' | 'absent';
+  attendance_date: string;
+  status: 'present' | 'absent' | 'leave';
   student_id: string;
   subject_id: string;
 }
 
 interface StudentData {
+  id: string;
   user_id: string;
   roll_number: string;
-  profiles: { name: string };
+}
+
+interface ProfileData {
+  id: string;
+  name: string | null;
 }
 
 interface SubjectData {
@@ -66,12 +73,12 @@ const AdminAttendance = () => {
           .from("attendance")
           .select(`
             id,
-            date,
+            attendance_date,
             status,
             student_id,
             subject_id
           `)
-          .order("date", { ascending: false })
+          .order("attendance_date", { ascending: false })
           .limit(50);
 
         if (attendanceError) {
@@ -84,11 +91,39 @@ const AdminAttendance = () => {
         const { data: studentsData } = await supabase
           .from("students")
           .select(`
+            id,
             user_id,
-            roll_number,
-            profiles(name)
+            roll_number
           `)
-          .in("user_id", studentIds);
+          .in("id", studentIds);
+
+        // Fallback: legacy attendance rows may store auth user_id in attendance.student_id
+        const knownStudentIds = new Set((studentsData || []).map((s: StudentData) => s.id));
+        const missingStudentIds = studentIds.filter((id) => !knownStudentIds.has(id));
+
+        let legacyStudentsData: StudentData[] = [];
+        if (missingStudentIds.length > 0) {
+          const { data: legacyStudents } = await supabase
+            .from("students")
+            .select("id, user_id, roll_number")
+            .in("user_id", missingStudentIds);
+
+          legacyStudentsData = (legacyStudents as StudentData[]) || [];
+        }
+
+        const allStudents: StudentData[] = [
+          ...((studentsData as StudentData[]) || []),
+          ...legacyStudentsData,
+        ];
+
+        // Fetch profiles for the resolved students
+        const profileUserIds = Array.from(new Set(allStudents.map((s) => s.user_id).filter(Boolean)));
+        const { data: profilesData } = profileUserIds.length
+          ? await supabase
+              .from("profiles")
+              .select("id, name")
+              .in("id", profileUserIds)
+          : { data: [] as ProfileData[] };
 
         // Fetch subject names
         const subjectIds = attendanceData?.map(a => a.subject_id).filter(Boolean) || [];
@@ -97,13 +132,25 @@ const AdminAttendance = () => {
           .select("id, name")
           .in("id", subjectIds);
 
-        // Create lookup maps
-        const studentMap = studentsData?.reduce((acc, student: StudentData) => {
-          acc[student.user_id] = student.profiles.name || 'Unknown Student';
+        const profileMap = (profilesData as ProfileData[] | null)?.reduce((acc, profile) => {
+          acc[profile.id] = profile.name || "";
           return acc;
         }, {} as Record<string, string>) || {};
 
-        const subjectMap = subjectsData?.reduce((acc, subject) => {
+        // Create lookup maps
+        const studentMap = allStudents.reduce((acc, student) => {
+          const studentName = profileMap[student.user_id] || student.roll_number || "Unknown Student";
+
+          // Primary key: students.id (expected schema)
+          acc[student.id] = studentName;
+
+          // Legacy key: attendance.student_id stored as auth user id
+          acc[student.user_id] = studentName;
+
+          return acc;
+        }, {} as Record<string, string>);
+
+        const subjectMap = subjectsData?.reduce((acc, subject: SubjectData) => {
           acc[subject.id] = subject.name;
           return acc;
         }, {} as Record<string, string>) || {};
@@ -113,8 +160,8 @@ const AdminAttendance = () => {
           id: record.id,
           student_name: studentMap[record.student_id] || 'Unknown Student',
           subject_name: subjectMap[record.subject_id] || 'Unknown Subject',
-          date: record.date,
-          status: record.status as 'present' | 'absent',
+          date: record.attendance_date,
+          status: record.status,
         })) || [];
 
         setAttendanceRecords(transformedData);
@@ -146,35 +193,42 @@ const AdminAttendance = () => {
   const exportToPDF = async () => {
     setExporting(true);
     try {
-      // Create a simple text-based report for now
-      const today = new Date().toLocaleDateString();
-      const reportContent = `
-ATTENDANCE REPORT
-Generated on: ${today}
+      const doc = new jsPDF();
+      const generatedAt = new Date();
+      const reportDate = generatedAt.toISOString().split("T")[0];
 
-SUMMARY STATISTICS
-==================
-Today's Records: ${stats.todayRecords}
-Present Today: ${stats.presentToday}
-Absent Today: ${stats.absentToday}
+      doc.setFillColor(59, 130, 246);
+      doc.rect(0, 0, 210, 36, "F");
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(18);
+      doc.text("Admin Attendance Report", 105, 14, { align: "center" });
+      doc.setFontSize(11);
+      doc.text(`Generated: ${generatedAt.toLocaleString()}`, 105, 24, { align: "center" });
+      doc.text(`Records: ${attendanceRecords.length}`, 105, 31, { align: "center" });
 
-RECENT ATTENDANCE RECORDS
-=========================
-${attendanceRecords.map(record => 
-  `${record.student_name} | ${record.subject_name} | ${record.date} | ${record.status.toUpperCase()}`
-).join('\n')}
-      `.trim();
+      doc.setTextColor(0, 0, 0);
+      doc.setFillColor(243, 244, 246);
+      doc.rect(10, 45, 190, 24, "F");
+      doc.setFontSize(11);
+      doc.text(`Today's Records: ${stats.todayRecords}`, 15, 54);
+      doc.text(`Present Today: ${stats.presentToday}`, 15, 62);
+      doc.text(`Absent Today: ${stats.absentToday}`, 110, 54);
 
-      // Create and download the file
-      const blob = new Blob([reportContent], { type: 'text/plain' });
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `attendance_report_${today.replace(/\//g, '-')}.txt`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
+      autoTable(doc, {
+        startY: 76,
+        head: [["Student", "Subject", "Date", "Status"]],
+        body: attendanceRecords.map((record) => [
+          record.student_name,
+          record.subject_name,
+          record.date,
+          record.status.toUpperCase(),
+        ]),
+        styles: { fontSize: 9 },
+        headStyles: { fillColor: [59, 130, 246] },
+        theme: "grid",
+      });
+
+      doc.save(`attendance_report_${reportDate}.pdf`);
 
       toast({
         title: "Export Successful",
@@ -293,9 +347,9 @@ ${attendanceRecords.map(record =>
                     <TableCell className="text-muted-foreground">{record.subject_name}</TableCell>
                     <TableCell className="text-muted-foreground">{record.date}</TableCell>
                     <TableCell>
-                      <Badge 
-                        variant={record.status === "present" ? "default" : "destructive"} 
-                        className="text-xs capitalize"
+                      <Badge
+                        variant={record.status === "present" ? "default" : "secondary"}
+                        className={`text-xs capitalize ${record.status === "absent" ? "bg-red-100 text-red-700 hover:bg-red-100" : ""}`}
                       >
                         {record.status}
                       </Badge>

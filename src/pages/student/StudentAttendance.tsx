@@ -6,15 +6,20 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { useAuth } from "@/contexts/AuthContext";
 import { fetchStudentAttendanceData, type AttendanceRecord, type SubjectAttendanceStats } from "@/services/studentService";
+import { useToast } from "@/hooks/use-toast";
 import { Download } from "lucide-react";
 import { useState, useEffect } from "react";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
 
 const StudentAttendance = () => {
   const { user } = useAuth();
+  const { toast } = useToast();
   const [attendanceHistory, setAttendanceHistory] = useState<AttendanceRecord[]>([]);
   const [subjectStats, setSubjectStats] = useState<SubjectAttendanceStats[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     const loadAttendanceData = async () => {
@@ -37,9 +42,74 @@ const StudentAttendance = () => {
     loadAttendanceData();
   }, [user]);
 
-  const handleDownloadReport = () => {
-    // TODO: Implement download functionality
-    console.log("Download report clicked");
+  const handleDownloadReport = async () => {
+    if (!user) return;
+
+    if (attendanceHistory.length === 0 && subjectStats.length === 0) {
+      toast({
+        title: "No data to export",
+        description: "No attendance records found for your account.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setExporting(true);
+    try {
+      const doc = new jsPDF();
+      const generatedOn = new Date().toISOString().split("T")[0];
+
+      doc.setFontSize(16);
+      doc.text("Attendance Report", 14, 18);
+
+      doc.setFontSize(11);
+      doc.text(`Student: ${user.name}`, 14, 28);
+      doc.text(`Email: ${user.email}`, 14, 34);
+      doc.text(`Generated: ${generatedOn}`, 14, 40);
+
+      doc.setFontSize(13);
+      doc.text("Subject Summary", 14, 52);
+
+      autoTable(doc, {
+        startY: 56,
+        head: [["Subject", "Code", "Attendance", "Classes Attended"]],
+        body: subjectStats.map((s) => [s.name, s.code, `${s.rate}%`, `${s.present}/${s.total}`]),
+        styles: { fontSize: 10 },
+        headStyles: { fillColor: [59, 130, 246] },
+        theme: "grid",
+      });
+
+      const afterSummaryY =
+        (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 56;
+
+      doc.setFontSize(13);
+      doc.text("Attendance History", 14, afterSummaryY + 12);
+
+      autoTable(doc, {
+        startY: afterSummaryY + 16,
+        head: [["Date", "Subject", "Status"]],
+        body: attendanceHistory.map((a) => [a.date, `${a.subjectName} (${a.subjectCode})`, a.status]),
+        styles: { fontSize: 10 },
+        headStyles: { fillColor: [59, 130, 246] },
+        theme: "grid",
+      });
+
+      doc.save(`attendance_report_${generatedOn}.pdf`);
+
+      toast({
+        title: "Report downloaded",
+        description: "Your attendance report has been exported as a PDF.",
+      });
+    } catch (err) {
+      console.error("Failed to export attendance report:", err);
+      toast({
+        title: "Export failed",
+        description: err instanceof Error ? err.message : "Failed to export attendance report",
+        variant: "destructive",
+      });
+    } finally {
+      setExporting(false);
+    }
   };
 
   if (loading) {
@@ -70,7 +140,11 @@ const StudentAttendance = () => {
         <PageHeader
           title="My Attendance"
           description="View attendance records across all subjects"
-          actions={<Button variant="outline" onClick={handleDownloadReport}><Download className="h-4 w-4 mr-1" /> Download Report</Button>}
+          actions={
+            <Button variant="outline" onClick={handleDownloadReport} disabled={exporting}>
+              <Download className="h-4 w-4 mr-1" /> {exporting ? "Downloading..." : "Download Report"}
+            </Button>
+          }
         />
         <div className="text-center py-12">
           <p className="text-muted-foreground">No attendance data available</p>
@@ -84,7 +158,11 @@ const StudentAttendance = () => {
       <PageHeader
         title="My Attendance"
         description="View attendance records across all subjects"
-        actions={<Button variant="outline" onClick={handleDownloadReport}><Download className="h-4 w-4 mr-1" /> Download Report</Button>}
+        actions={
+          <Button variant="outline" onClick={handleDownloadReport} disabled={exporting}>
+            <Download className="h-4 w-4 mr-1" /> {exporting ? "Downloading..." : "Download Report"}
+          </Button>
+        }
       />
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">

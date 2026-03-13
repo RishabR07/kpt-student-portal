@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { apiFetch, isApiMode } from "@/lib/apiClient";
 import type { User } from "@/types";
 
 export interface StudentData {
@@ -44,6 +45,11 @@ export interface SubjectAttendanceStats {
 }
 
 export const fetchStudentDashboardData = async (user: User): Promise<StudentData> => {
+  if (isApiMode) {
+    const data = await apiFetch<StudentData>("/api/student/dashboard", { method: "GET" });
+    return data;
+  }
+
   try {
     console.log("Fetching dashboard data for user:", user.id);
 
@@ -172,6 +178,11 @@ export const fetchStudentDashboardData = async (user: User): Promise<StudentData
 };
 
 export const fetchStudentMarksData = async (user: User): Promise<MarksRecord[]> => {
+  if (isApiMode) {
+    const { marks } = await apiFetch<{ marks: MarksRecord[] }>("/api/student/marks", { method: "GET" });
+    return marks || [];
+  }
+
   try {
     console.log("Fetching marks data for user:", user.id);
 
@@ -231,6 +242,14 @@ export const fetchStudentAttendanceData = async (user: User): Promise<{
   attendanceHistory: AttendanceRecord[];
   subjectStats: SubjectAttendanceStats[];
 }> => {
+  if (isApiMode) {
+    const data = await apiFetch<{
+      attendanceHistory: AttendanceRecord[];
+      subjectStats: SubjectAttendanceStats[];
+    }>("/api/student/attendance", { method: "GET" });
+    return data;
+  }
+
   try {
     console.log("Fetching attendance data for user:", user.id);
 

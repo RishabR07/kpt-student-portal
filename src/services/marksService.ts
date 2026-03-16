@@ -1,4 +1,4 @@
-import { supabase } from "@/lib/supabase";
+import { apiFetch } from "@/lib/apiClient";
 
 export interface MarkEntry {
   studentId: string;
@@ -17,51 +17,16 @@ function mapAssessmentToExamType(assessment: string): "internals" | "midterm" | 
 }
 
 /**
- * Save or update marks for students (upsert)
+ * Save or update marks for students
  */
 export async function saveMarks(marks: MarkEntry[]) {
   try {
-    const modernRows = marks.map(m => ({
-      student_id: m.studentId,
-      subject_id: m.subjectId,
-      assessment: m.assessment,
-      max_marks: m.maxMarks,
-      obtained_marks: m.obtainedMarks,
-    }));
-
-    const { error: modernError } = await supabase
-      .from("marks")
-      .upsert(modernRows, { onConflict: "student_id,subject_id,assessment" });
-
-    if (!modernError) {
-      return { success: true };
-    }
-
-    // Fallback for legacy schema:
-    // marks(student_id, subject_id, exam_type, marks_obtained, total_marks, percentage)
-    const legacyRows = marks.map((m) => {
-      const totalMarks = Number(m.maxMarks);
-      const obtained = Number(m.obtainedMarks);
-      const percentage = totalMarks > 0 ? (obtained / totalMarks) * 100 : 0;
-      return {
-        student_id: m.studentId,
-        subject_id: m.subjectId,
-        exam_type: mapAssessmentToExamType(m.assessment),
-        marks_obtained: obtained,
-        total_marks: totalMarks,
-        percentage: Number(percentage.toFixed(2)),
-      };
+    const response = await apiFetch("/api/teacher/marks", {
+      method: "POST",
+      body: JSON.stringify({ marks }),
     });
 
-    const { error: legacyError } = await supabase
-      .from("marks")
-      .upsert(legacyRows, { onConflict: "student_id,subject_id,exam_type" });
-
-    if (legacyError) {
-      throw legacyError;
-    }
-
-    return { success: true };
+    return { success: true, data: response };
   } catch (error) {
     console.error("Error saving marks:", error);
     return { success: false, error: error instanceof Error ? error.message : "Failed to save marks" };
@@ -73,42 +38,12 @@ export async function saveMarks(marks: MarkEntry[]) {
  */
 export async function getMarks(subjectId: string, assessmentType?: string) {
   try {
-    const modernAssessment = assessmentType || "";
-    const legacyExamType = assessmentType ? mapAssessmentToExamType(assessmentType) : "";
-
-    let query = supabase
-      .from("marks")
-      .select("*")
-      .eq("subject_id", subjectId);
-
-    if (assessmentType) {
-      query = query.eq("assessment", modernAssessment);
-    }
-
-    const { data: modernData, error: modernError } = await query;
-    if (!modernError) {
-      return { success: true, data: modernData || [] };
-    }
-
-    let legacyQuery = supabase
-      .from("marks")
-      .select("*")
-      .eq("subject_id", subjectId);
-
-    if (assessmentType) {
-      legacyQuery = legacyQuery.eq("exam_type", legacyExamType);
-    }
-
-    const { data: legacyData, error: legacyError } = await legacyQuery;
-    if (legacyError) throw legacyError;
-
-    const mapped = (legacyData || []).map((row: any) => ({
-      ...row,
-      obtained_marks: row.marks_obtained,
-      max_marks: row.total_marks,
-    }));
-
-    return { success: true, data: mapped };
+    const url = assessmentType 
+      ? `/api/teacher/subjects/${subjectId}/marks?assessment=${encodeURIComponent(assessmentType)}`
+      : `/api/teacher/subjects/${subjectId}/marks`;
+    
+    const response = await apiFetch(url) as { marks: any[] };
+    return { success: true, data: response.marks || [] };
   } catch (error) {
     console.error("Error fetching marks:", error);
     return { success: false, data: [], error: error instanceof Error ? error.message : "Failed" };

@@ -1,3 +1,4 @@
+import { apiFetch, isApiMode } from "@/lib/apiClient";
 import { supabase, supabaseAdmin, SUPABASE_URL } from "@/lib/supabase";
 
 export interface StudentEnrollmentData {
@@ -278,8 +279,21 @@ async function createStudentsViaAdminClient(
  * Creates new users using edge function, then enrolls them
  */
 export async function bulkEnrollStudents(
+  subjectId: string,
   enrollments: StudentEnrollmentData[]
 ): Promise<EnrollmentResult> {
+  if (isApiMode) {
+    const response = await apiFetch<EnrollmentResult>(`/api/teacher/subjects/${subjectId}/bulk-enroll`, {
+      method: "POST",
+      body: JSON.stringify({ enrollments }),
+    });
+    return {
+      success: Number(response?.success || 0),
+      failed: Number(response?.failed || 0),
+      errors: Array.isArray(response?.errors) ? response.errors : [],
+    };
+  }
+
   const result: EnrollmentResult = {
     success: 0,
     failed: 0,

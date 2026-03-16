@@ -9,7 +9,7 @@ return [
   'MYSQL_HOST' => 'localhost',
   'MYSQL_PORT' => 3306,
   'MYSQL_USER' => 'root',
-  'MYSQL_PASSWORD' => 'your_password',
+  'MYSQL_PASSWORD' => 'Rishab@123',
   'MYSQL_DATABASE' => 'kpt_student_portal',
   'API_CORS_ORIGIN' => 'http://localhost:5173',
   'JWT_SECRET' => 'change-me',

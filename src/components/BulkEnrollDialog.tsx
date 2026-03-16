@@ -91,7 +91,7 @@ export function BulkEnrollDialog({
     setImporting(true);
 
     try {
-      const result = await bulkEnrollStudents(csvData);
+      const result = await bulkEnrollStudents(subjectId, csvData);
       setEnrollResult(result);
       setStep("result");
 

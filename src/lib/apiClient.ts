@@ -34,17 +34,30 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   const text = await res.text();
 
   let json: unknown = null;
+  let parsed = false;
   if (text) {
     try {
       json = JSON.parse(text);
+      parsed = true;
     } catch {
-      // ignore parse errors
+      parsed = false;
     }
+  } else {
+    // Treat empty success bodies as empty objects for convenience.
+    json = {};
+    parsed = true;
   }
 
   if (!res.ok) {
     const payload = (json as ApiErrorPayload) || null;
     throw new Error(payload?.error || `Request failed (${res.status})`);
+  }
+
+  if (!parsed) {
+    const prefix = text.slice(0, 60).replace(/\s+/g, " ").trim();
+    throw new Error(
+      `Invalid JSON response from API. Check VITE_API_BASE_URL. Response starts with: ${prefix || "(empty)"}`
+    );
   }
 
   return json as T;

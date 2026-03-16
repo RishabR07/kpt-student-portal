@@ -3,6 +3,9 @@ import { useUser, useClerk, useAuth as useClerkAuth } from "@clerk/clerk-react";
 import { User, UserRole } from "@/types";
 import { apiFetch, isApiMode, setAuthToken } from "@/lib/apiClient";
 
+const RAW_API_BASE_URL = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL || "";
+const API_BASE_URL = RAW_API_BASE_URL.replace(/\/+$/, "");
+
 interface AuthContextType {
   user: User | null;
   login: (email: string, password: string) => Promise<{ error: string | null }>;
@@ -34,10 +37,15 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       }
 
       try {
-        // Get Clerk JWT token for API calls
-        const token = await getToken();
-        if (token) {
+        // Get Clerk JWT token for API calls (must be a 3-part JWS for our backends).
+        const jwtTemplate = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_CLERK_JWT_TEMPLATE;
+        const token = await getToken(jwtTemplate ? { template: jwtTemplate } : undefined);
+        if (token && String(token).split(".").length === 3) {
           setAuthToken(token);
+        } else {
+          // Avoid keeping a stale/invalid token around (causes 401 "Invalid token").
+          setAuthToken(null);
+          if (token) console.warn("Clerk token is not a JWT (expected 3 parts). Configure VITE_CLERK_JWT_TEMPLATE.");
         }
 
         if (isApiMode) {
@@ -78,10 +86,40 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     syncUser();
   }, [isLoaded, isSignedIn, clerkUser, getToken]);
 
-  const login = async (_email: string, _password: string) => {
-    // With Clerk, login is handled by the Clerk components
-    // This is kept for API compatibility but shouldn't be called directly
-    return { error: "Use Clerk sign-in components instead" };
+  const login = async (email: string, password: string) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+      });
+      
+      if (!response.ok) {
+        return { error: 'Invalid credentials' };
+      }
+      
+      const data = await response.json();
+      localStorage.setItem('kpt_token', data.token);
+      setAuthToken(data.token);
+      
+      // Fetch user profile
+      try {
+        const { user: apiUser } = await apiFetch<{ user: User }>("/api/auth/me");
+        setUser(apiUser);
+      } catch {
+        // Create basic user from token
+        setUser({
+          id: data.userId || 'unknown',
+          email,
+          name: 'Teacher',
+          role: 'teacher' as UserRole
+        });
+      }
+      
+      return { error: null };
+    } catch (error) {
+      return { error: 'Login failed' };
+    }
   };
 
   const signup = async (_email: string, _password: string, _name: string, _role: UserRole, _department?: string) => {

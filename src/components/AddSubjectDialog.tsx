@@ -19,7 +19,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Plus } from "lucide-react";
-import { addSubject, type SubjectData } from "@/services/subjectService";
+import { addSubject, type SubjectData } from "@/services/subjectServicePHP";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 
 interface AddSubjectDialogProps {

@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { apiFetch, isApiMode } from "@/lib/apiClient";
 
 export interface TeacherDashboardData {
   subjects: {
@@ -28,6 +29,11 @@ export async function getTeacherDashboardData(): Promise<{
   error?: string;
 }> {
   try {
+    if (isApiMode) {
+      const result = await apiFetch<{ data: TeacherDashboardData }>("/api/teacher/dashboard", { method: "GET" });
+      return { success: true, data: result.data };
+    }
+
     // Get current user
     const {
       data: { user },
@@ -123,6 +129,14 @@ export async function getTeacherDashboardData(): Promise<{
  */
 export async function getTeacherInfo() {
   try {
+    if (isApiMode) {
+      const result = await apiFetch<{ profile: { name: string; email: string; department?: string | null } }>(
+        "/api/teacher/me",
+        { method: "GET" }
+      );
+      return { success: true, data: result.profile };
+    }
+
     const {
       data: { user },
       error: userError,

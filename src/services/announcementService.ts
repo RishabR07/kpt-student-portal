@@ -1,4 +1,4 @@
-import { supabase } from "@/lib/supabase";
+import { apiFetch } from "@/lib/apiClient";
 import { getTeacherId } from "./teacherHelpers";
 
 export interface AnnouncementInput {
@@ -13,23 +13,19 @@ export interface AnnouncementInput {
  */
 export async function createAnnouncement(input: AnnouncementInput) {
   try {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) throw new Error("Not authenticated");
-
     const teacherId = await getTeacherId();
     if (!teacherId) throw new Error("Not a teacher");
 
-    const { error } = await supabase.from("announcements").insert({
-      announced_by: user.id,
-      teacher_id: teacherId,
-      subject_id: input.subjectId || null,
-      title: input.title,
-      content: input.content,
-      target_role: input.targetRole,
+    const response = await apiFetch("/api/teacher/announcements", {
+      method: "POST",
+      body: JSON.stringify({
+        title: input.title,
+        content: input.content,
+        target_audience: input.targetRole,
+      }),
     });
 
-    if (error) throw error;
-    return { success: true };
+    return { success: true, data: response };
   } catch (error) {
     console.error("Error creating announcement:", error);
     return { success: false, error: error instanceof Error ? error.message : "Failed" };
@@ -41,22 +37,8 @@ export async function createAnnouncement(input: AnnouncementInput) {
  */
 export async function getTeacherAnnouncements() {
   try {
-    const teacherId = await getTeacherId();
-    if (!teacherId) throw new Error("Not a teacher");
-
-    // Show:
-    // 1) teacher's own announcements (any target_role)
-    // 2) global/teacher-targeted announcements (including admin posts)
-    const orFilter = `teacher_id.eq.${teacherId},target_role.in.(all,teacher)`;
-
-    const { data, error } = await supabase
-      .from("announcements")
-      .select("*, subjects(name, code)")
-      .or(orFilter)
-      .order("created_at", { ascending: false });
-
-    if (error) throw error;
-    return { success: true, data: data || [] };
+    const response = await apiFetch("/api/teacher/announcements") as { announcements: any[] };
+    return { success: true, data: response.announcements || [] };
   } catch (error) {
     console.error("Error fetching announcements:", error);
     return { success: false, data: [], error: error instanceof Error ? error.message : "Failed" };
@@ -68,8 +50,9 @@ export async function getTeacherAnnouncements() {
  */
 export async function deleteAnnouncement(id: string) {
   try {
-    const { error } = await supabase.from("announcements").delete().eq("id", id);
-    if (error) throw error;
+    await apiFetch(`/api/teacher/announcements/${id}`, {
+      method: "DELETE",
+    });
     return { success: true };
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : "Failed" };

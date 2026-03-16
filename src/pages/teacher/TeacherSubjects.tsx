@@ -4,8 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Users, BookOpen, Loader2, Trash2 } from "lucide-react";
 import { AddSubjectDialog } from "@/components/AddSubjectDialog";
-import { SubjectDetailsDialog } from "@/components/SubjectDetailsDialog";
-import { getTeacherSubjects, deleteSubject } from "@/services/subjectService";
+import { getTeacherSubjects, deleteSubject } from "@/services/subjectServicePHP";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 
 interface Subject {
@@ -119,11 +118,19 @@ const TeacherSubjects = () => {
                 </div>
                 <div className="flex flex-col gap-2">
                   <div className="flex gap-2">
-                    <SubjectDetailsDialog 
-                      subject={sub} 
-                      onDelete={handleDeleteSubject}
-                      deletingId={deletingId}
-                    />
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onClick={() => handleDeleteSubject(sub.id)}
+                      disabled={deletingId === sub.id}
+                    >
+                      {deletingId === sub.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-4 w-4" />
+                      )}
+                      Delete
+                    </Button>
                   </div>
                 </div>
               </CardContent>

@@ -58,6 +58,41 @@ function route(): void {
     studentAttendance($auth['user']['id']);
   }
 
+  if ($method === 'GET' && $path === '/api/teacher/subjects') {
+    $auth = requireAuth('teacher');
+    teacherSubjects($auth['user']['id']);
+  }
+
+  if ($method === 'POST' && $path === '/api/teacher/subjects') {
+    $auth = requireAuth('teacher');
+    teacherCreateSubject($auth['user']['id']);
+  }
+
+  if ($method === 'DELETE' && preg_match('~^/api/teacher/subjects/([^/]+)$~', $path, $m)) {
+    $auth = requireAuth('teacher');
+    teacherDeleteSubject($m[1], $auth['user']['id']);
+  }
+
+  if ($method === 'GET' && preg_match('~^/api/teacher/subjects/([^/]+)/students$~', $path, $m)) {
+    $auth = requireAuth('teacher');
+    teacherSubjectStudents($m[1], $auth['user']['id']);
+  }
+
+  if ($method === 'POST' && preg_match('~^/api/teacher/subjects/([^/]+)/bulk-enroll$~', $path, $m)) {
+    $auth = requireAuth('teacher');
+    teacherBulkEnroll($m[1], $auth['user']['id']);
+  }
+
+  if ($method === 'GET' && $path === '/api/teacher/me') {
+    $auth = requireAuth('teacher');
+    teacherMe($auth['user']['id']);
+  }
+
+  if ($method === 'GET' && $path === '/api/teacher/dashboard') {
+    $auth = requireAuth('teacher');
+    teacherDashboard($auth['user']['id']);
+  }
+
   json(['error' => 'Not found'], 404);
 }
 
@@ -114,6 +149,417 @@ function requireAuth(?string $requiredRole = null): array {
   if ($requiredRole && $user['role'] !== $requiredRole) json(['error' => 'Forbidden'], 403);
 
   return ['user' => $user, 'payload' => $payload];
+}
+
+function teacherSubjects(string $teacherUserId): void {
+  $pdo = db();
+
+  $teacherStmt = $pdo->prepare('SELECT id FROM teachers WHERE user_id = ? LIMIT 1');
+  $teacherStmt->execute([$teacherUserId]);
+  $teacher = $teacherStmt->fetch();
+  if (!$teacher) json(['error' => 'Teacher not found'], 404);
+
+  $stmt = $pdo->prepare(
+    "SELECT s.*,
+            (SELECT COUNT(*) FROM enrollments e WHERE e.subject_id = s.id AND e.status = 'enrolled') AS enrolledStudents
+     FROM subjects s
+     WHERE s.teacher_id = ?
+     ORDER BY s.created_at DESC"
+  );
+  $stmt->execute([(string) $teacher['id']]);
+
+  $subjects = [];
+  foreach (($stmt->fetchAll() ?: []) as $row) {
+    $subjects[] = [
+      'id' => (string) $row['id'],
+      'code' => (string) $row['code'],
+      'name' => (string) $row['name'],
+      'description' => $row['description'],
+      'credits' => (int) ($row['credits'] ?? 0),
+      'semester' => (int) ($row['semester'] ?? 0),
+      'max_students' => (int) ($row['max_students'] ?? 60),
+      'enrolledStudents' => (int) ($row['enrolledStudents'] ?? 0),
+      'created_at' => $row['created_at'] ?? null,
+    ];
+  }
+
+  json(['subjects' => $subjects], 200);
+}
+
+function teacherCreateSubject(string $teacherUserId): void {
+  $input = readJsonBody();
+
+  $code = trim((string) ($input['code'] ?? ''));
+  $name = trim((string) ($input['name'] ?? ''));
+  $description = isset($input['description']) ? (string) $input['description'] : null;
+  $credits = (int) ($input['credits'] ?? 3);
+  $semester = (int) ($input['semester'] ?? 1);
+  $maxStudents = (int) ($input['max_students'] ?? 60);
+
+  if ($code === '' || $name === '') json(['error' => 'Subject code and name are required'], 400);
+
+  $pdo = db();
+  $teacherStmt = $pdo->prepare('SELECT id FROM teachers WHERE user_id = ? LIMIT 1');
+  $teacherStmt->execute([$teacherUserId]);
+  $teacher = $teacherStmt->fetch();
+  if (!$teacher) json(['error' => 'Teacher not found'], 404);
+
+  $subjectId = uuidv4();
+
+  try {
+    $stmt = $pdo->prepare(
+      "INSERT INTO subjects (id, code, name, description, credits, semester, teacher_id, max_students, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())"
+    );
+
+    $stmt->execute([
+      $subjectId,
+      $code,
+      $name,
+      $description,
+      $credits,
+      $semester,
+      (string) $teacher['id'],
+      $maxStudents,
+    ]);
+
+    json(['message' => 'Subject created successfully', 'data' => ['id' => $subjectId]], 201);
+  } catch (\PDOException $e) {
+    if ((string) $e->getCode() === '23000') json(['error' => 'Subject code already exists'], 409);
+    json(['error' => 'Failed to create subject'], 500);
+  }
+}
+
+function teacherDeleteSubject(string $subjectId, string $teacherUserId): void {
+  $pdo = db();
+
+  $stmt = $pdo->prepare(
+    'SELECT s.id
+     FROM subjects s
+     JOIN teachers t ON s.teacher_id = t.id
+     WHERE s.id = ? AND t.user_id = ?
+     LIMIT 1'
+  );
+  $stmt->execute([$subjectId, $teacherUserId]);
+  if (!$stmt->fetch()) json(['error' => 'Subject not found or access denied'], 404);
+
+  try {
+    $del = $pdo->prepare('DELETE FROM subjects WHERE id = ?');
+    $del->execute([$subjectId]);
+    json(['message' => 'Subject deleted successfully'], 200);
+  } catch (\PDOException $e) {
+    json(['error' => 'Failed to delete subject'], 500);
+  }
+}
+
+function teacherMe(string $teacherUserId): void {
+  $pdo = db();
+  $stmt = $pdo->prepare('SELECT id, name, email, department FROM profiles WHERE id = ? LIMIT 1');
+  $stmt->execute([$teacherUserId]);
+  $profile = $stmt->fetch();
+  if (!$profile) json(['error' => 'Profile not found'], 404);
+
+  $t = $pdo->prepare('SELECT id FROM teachers WHERE user_id = ? LIMIT 1');
+  $t->execute([$teacherUserId]);
+  $teacher = $t->fetch();
+
+  json([
+    'profile' => $profile,
+    'teacher' => $teacher ? ['id' => (string) ($teacher['id'] ?? '')] : null,
+  ], 200);
+}
+
+function teacherSubjectStudents(string $subjectId, string $teacherUserId): void {
+  $pdo = db();
+
+  $teacherStmt = $pdo->prepare('SELECT id FROM teachers WHERE user_id = ? LIMIT 1');
+  $teacherStmt->execute([$teacherUserId]);
+  $teacher = $teacherStmt->fetch();
+  if (!$teacher) json(['error' => 'Teacher not found'], 404);
+  $teacherId = (string) $teacher['id'];
+
+  $subjectStmt = $pdo->prepare('SELECT id FROM subjects WHERE id = ? AND teacher_id = ? LIMIT 1');
+  $subjectStmt->execute([$subjectId, $teacherId]);
+  if (!$subjectStmt->fetch()) json(['error' => 'Subject not found or access denied'], 404);
+
+  $stmt = $pdo->prepare(
+    "SELECT
+        st.id AS studentId,
+        st.user_id AS userId,
+        st.roll_number AS rollNumber,
+        p.name AS name,
+        p.email AS email
+     FROM enrollments e
+     JOIN students st ON st.id = e.student_id
+     JOIN profiles p ON p.id = st.user_id
+     WHERE e.subject_id = ? AND e.status = 'enrolled'
+     ORDER BY st.roll_number ASC, p.name ASC"
+  );
+  $stmt->execute([$subjectId]);
+
+  $students = [];
+  foreach (($stmt->fetchAll() ?: []) as $row) {
+    $students[] = [
+      'studentId' => (string) ($row['studentId'] ?? ''),
+      'userId' => (string) ($row['userId'] ?? ''),
+      'rollNumber' => (string) ($row['rollNumber'] ?? ''),
+      'name' => (string) ($row['name'] ?? ''),
+      'email' => (string) ($row['email'] ?? ''),
+    ];
+  }
+
+  json(['students' => $students], 200);
+}
+
+function teacherBulkEnroll(string $subjectId, string $teacherUserId): void {
+  $pdo = db();
+  $input = readJsonBody();
+  $enrollments = $input['enrollments'] ?? null;
+  if (!is_array($enrollments) || count($enrollments) === 0) json(['error' => 'enrollments is required'], 400);
+
+  $teacherStmt = $pdo->prepare('SELECT id FROM teachers WHERE user_id = ? LIMIT 1');
+  $teacherStmt->execute([$teacherUserId]);
+  $teacher = $teacherStmt->fetch();
+  if (!$teacher) json(['error' => 'Teacher not found'], 404);
+  $teacherId = (string) $teacher['id'];
+
+  $subjectStmt = $pdo->prepare('SELECT id, code FROM subjects WHERE id = ? AND teacher_id = ? LIMIT 1');
+  $subjectStmt->execute([$subjectId, $teacherId]);
+  $subject = $subjectStmt->fetch();
+  if (!$subject) json(['error' => 'Subject not found or access denied'], 404);
+  $subjectCode = (string) ($subject['code'] ?? '');
+
+  $result = [
+    'success' => 0,
+    'failed' => 0,
+    'errors' => [],
+  ];
+
+  $nowYear = (int) date('Y');
+  $normalizeEmail = static fn($v): string => strtolower(trim((string) $v));
+  $isValidEmail = static fn(string $email): bool => (bool) preg_match('/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/', $email);
+  $defaultNameFromEmail = static function (string $email): string {
+    $local = explode('@', $email)[0] ?? 'student';
+    $local = preg_replace('/[._-]+/', ' ', $local);
+    $local = trim((string) $local);
+    $local = preg_replace_callback('/\\b\\w/', fn($m) => strtoupper($m[0]), $local);
+    return $local !== '' ? $local : 'Student';
+  };
+  $generateRollNumber = static function (): string {
+    $base = substr((string) round(microtime(true) * 1000), -6);
+    $rand = strtoupper(substr(bin2hex(random_bytes(4)), 0, 4));
+    return "AUTO{$base}{$rand}";
+  };
+
+  for ($i = 0; $i < count($enrollments); $i++) {
+    $rowNum = $i + 2; // header + 1-based
+    $e = is_array($enrollments[$i] ?? null) ? $enrollments[$i] : [];
+
+    $email = $normalizeEmail($e['studentEmail'] ?? ($e['email'] ?? ''));
+    $status = strtolower(trim((string) ($e['status'] ?? 'enrolled')));
+    $enrollmentDate = isset($e['enrollmentDate']) ? trim((string) $e['enrollmentDate']) : '';
+    $enrollmentDate = $enrollmentDate !== '' ? $enrollmentDate : null;
+
+    if ($email === '' || !$isValidEmail($email)) {
+      $result['failed']++;
+      $result['errors'][] = [
+        'row' => $rowNum,
+        'email' => (string) ($e['studentEmail'] ?? ''),
+        'subject' => (string) ($e['subjectCode'] ?? $subjectCode),
+        'error' => "Invalid email: " . (string) ($e['studentEmail'] ?? ''),
+      ];
+      continue;
+    }
+
+    if (!in_array($status, ['enrolled', 'dropped', 'completed'], true)) {
+      $result['failed']++;
+      $result['errors'][] = [
+        'row' => $rowNum,
+        'email' => $email,
+        'subject' => (string) ($e['subjectCode'] ?? $subjectCode),
+        'error' => "Invalid status: {$status}",
+      ];
+      continue;
+    }
+
+    try {
+      // Find or create user by email
+      $userStmt = $pdo->prepare('SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1');
+      $userStmt->execute([$email]);
+      $user = $userStmt->fetch();
+
+      $userId = $user ? (string) $user['id'] : uuidv4();
+      if (!$user) {
+        $pwd = 'generated-' . bin2hex(random_bytes(8));
+        $ins = $pdo->prepare('INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)');
+        $ins->execute([$userId, $email, $pwd]);
+      }
+
+      // Ensure profile
+      $pStmt = $pdo->prepare('SELECT id FROM profiles WHERE id = ? LIMIT 1');
+      $pStmt->execute([$userId]);
+      $profile = $pStmt->fetch();
+      if (!$profile) {
+        $name = trim((string) ($e['name'] ?? ''));
+        if ($name === '') $name = $defaultNameFromEmail($email);
+        $dept = trim((string) ($e['department'] ?? 'General'));
+        $insP = $pdo->prepare('INSERT INTO profiles (id, name, email, department) VALUES (?, ?, ?, ?)');
+        $insP->execute([$userId, $name, $email, $dept !== '' ? $dept : 'General']);
+      }
+
+      // Ensure student role
+      $rStmt = $pdo->prepare('SELECT role FROM user_roles WHERE user_id = ? LIMIT 1');
+      $rStmt->execute([$userId]);
+      $roleRow = $rStmt->fetch();
+      if (!$roleRow) {
+        $insR = $pdo->prepare('INSERT INTO user_roles (id, user_id, role) VALUES (?, ?, ?)');
+        $insR->execute([uuidv4(), $userId, 'student']);
+      } elseif ((string) ($roleRow['role'] ?? '') !== 'student') {
+        $result['failed']++;
+        $result['errors'][] = [
+          'row' => $rowNum,
+          'email' => $email,
+          'subject' => (string) ($e['subjectCode'] ?? $subjectCode),
+          'error' => "User role is '" . (string) $roleRow['role'] . "', not 'student'",
+        ];
+        continue;
+      }
+
+      // Ensure student record
+      $sStmt = $pdo->prepare('SELECT id FROM students WHERE user_id = ? LIMIT 1');
+      $sStmt->execute([$userId]);
+      $student = $sStmt->fetch();
+      $studentId = $student ? (string) $student['id'] : uuidv4();
+      if (!$student) {
+        $roll = trim((string) ($e['rollNumber'] ?? ''));
+        if ($roll === '') $roll = $generateRollNumber();
+        $semester = (int) ($e['semester'] ?? 1);
+        if ($semester < 1) $semester = 1;
+
+        try {
+          $insS = $pdo->prepare(
+            'INSERT INTO students (id, user_id, roll_number, semester, enrollment_year, status) VALUES (?, ?, ?, ?, ?, ?)'
+          );
+          $insS->execute([$studentId, $userId, $roll, $semester, $nowYear, 'active']);
+        } catch (\PDOException $ex) {
+          if ((string) $ex->getCode() === '23000') {
+            $roll2 = $generateRollNumber();
+            $insS = $pdo->prepare(
+              'INSERT INTO students (id, user_id, roll_number, semester, enrollment_year, status) VALUES (?, ?, ?, ?, ?, ?)'
+            );
+            $insS->execute([$studentId, $userId, $roll2, $semester, $nowYear, 'active']);
+          } else {
+            throw $ex;
+          }
+        }
+      }
+
+      // Insert enrollment
+      $enrollId = uuidv4();
+      if ($enrollmentDate) {
+        $insE = $pdo->prepare('INSERT INTO enrollments (id, student_id, subject_id, enrollment_date, status) VALUES (?, ?, ?, ?, ?)');
+        $insE->execute([$enrollId, $studentId, $subjectId, $enrollmentDate, $status]);
+      } else {
+        $insE = $pdo->prepare('INSERT INTO enrollments (id, student_id, subject_id, status) VALUES (?, ?, ?, ?)');
+        $insE->execute([$enrollId, $studentId, $subjectId, $status]);
+      }
+
+      $result['success']++;
+    } catch (\PDOException $ex) {
+      if ((string) $ex->getCode() === '23000') {
+        $result['failed']++;
+        $result['errors'][] = [
+          'row' => $rowNum,
+          'email' => $email,
+          'subject' => (string) ($e['subjectCode'] ?? $subjectCode),
+          'error' => 'Student already enrolled in this subject',
+        ];
+        continue;
+      }
+
+      $result['failed']++;
+      $result['errors'][] = [
+        'row' => $rowNum,
+        'email' => $email,
+        'subject' => (string) ($e['subjectCode'] ?? $subjectCode),
+        'error' => $ex->getMessage(),
+      ];
+    } catch (\Throwable $ex) {
+      $result['failed']++;
+      $result['errors'][] = [
+        'row' => $rowNum,
+        'email' => $email,
+        'subject' => (string) ($e['subjectCode'] ?? $subjectCode),
+        'error' => $ex->getMessage(),
+      ];
+    }
+  }
+
+  json($result, 200);
+}
+
+function teacherDashboard(string $teacherUserId): void {
+  $pdo = db();
+
+  $teacherStmt = $pdo->prepare('SELECT id FROM teachers WHERE user_id = ? LIMIT 1');
+  $teacherStmt->execute([$teacherUserId]);
+  $teacher = $teacherStmt->fetch();
+  if (!$teacher) json(['error' => 'Teacher not found'], 404);
+  $teacherId = (string) $teacher['id'];
+
+  $subStmt = $pdo->prepare(
+    "SELECT s.id, s.code, s.name, s.semester, s.credits,
+            (SELECT COUNT(*) FROM enrollments e WHERE e.subject_id = s.id AND e.status = 'enrolled') AS enrolledStudents
+     FROM subjects s
+     WHERE s.teacher_id = ?
+     ORDER BY s.created_at DESC"
+  );
+  $subStmt->execute([$teacherId]);
+  $subjects = $subStmt->fetchAll() ?: [];
+
+  $totalStudents = 0;
+  foreach ($subjects as $s) {
+    $totalStudents += (int) ($s['enrolledStudents'] ?? 0);
+  }
+
+  $annStmt = $pdo->prepare(
+    "SELECT id, title, content, published_at
+     FROM announcements
+     WHERE (target_role = 'teacher' OR target_role = 'all' OR target_role IS NULL)
+       AND (expires_at IS NULL OR expires_at > NOW())
+     ORDER BY published_at DESC
+     LIMIT 5"
+  );
+  $annStmt->execute();
+  $annRows = $annStmt->fetchAll() ?: [];
+
+  $announcements = [];
+  foreach ($annRows as $a) {
+    $announcements[] = [
+      'id' => (string) $a['id'],
+      'title' => (string) $a['title'],
+      'content' => (string) $a['content'],
+      'created_at' => (string) $a['published_at'],
+    ];
+  }
+
+  json([
+    'data' => [
+      'subjects' => array_map(static function (array $s) {
+        return [
+          'id' => (string) $s['id'],
+          'code' => (string) $s['code'],
+          'name' => (string) $s['name'],
+          'semester' => (int) ($s['semester'] ?? 0),
+          'credits' => (int) ($s['credits'] ?? 0),
+          'enrolledStudents' => (int) ($s['enrolledStudents'] ?? 0),
+        ];
+      }, $subjects),
+      'totalStudents' => $totalStudents,
+      'totalSubjects' => (int) count($subjects),
+      'announcements' => $announcements,
+    ],
+  ], 200);
 }
 
 function authLogin(): void {

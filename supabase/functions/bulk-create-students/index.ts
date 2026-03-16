@@ -200,11 +200,11 @@ serve(async (req) => {
           userId: resolvedUserId
         });
 
-      } catch (error) {
+      } catch (error: unknown) {
         results.push({
           email: student.email,
           success: false,
-          error: error.message || "Unknown error"
+          error: error instanceof Error ? error.message : "Unknown error"
         });
       }
     }
@@ -221,12 +221,12 @@ serve(async (req) => {
       }
     );
 
-  } catch (error) {
+  } catch (error: unknown) {
     console.error('Edge function error:', error);
     return new Response(
       JSON.stringify({ 
         success: false, 
-        error: error.message || "Internal server error" 
+        error: error instanceof Error ? error.message : "Internal server error" 
       }),
       { 
         status: 500,

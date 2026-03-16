@@ -886,49 +886,91 @@ app.post('/api/teacher/marks', verifyJWT, async (req, res) => {
       return res.status(404).json({ error: 'Teacher not found' });
     }
 
-    const teacherId = teacherRows[0].id;
+    const validationErrors = [];
+    for (const mark of marksData) {
+      if (!mark?.studentId || !mark?.subjectId) {
+        validationErrors.push('Each mark entry must include studentId and subjectId');
+        continue;
+      }
 
-    // Verify all subjects belong to teacher (use explicit placeholders to avoid IN array edge cases)
-    const subjectIds = [...new Set(marksData.map(m => m.subjectId).filter(Boolean))];
-    if (subjectIds.length === 0) {
-      return res.status(400).json({ error: 'Marks data must include subjectId' });
+      const [authorizedRows] = await pool.execute(
+        `
+        SELECT s.id AS subject_id, e.student_id
+        FROM subjects s
+        JOIN teachers t ON t.id = s.teacher_id
+        LEFT JOIN enrollments e
+          ON e.subject_id = s.id
+         AND e.student_id = ?
+         AND e.status = 'enrolled'
+        WHERE s.id = ? AND t.user_id = ?
+        LIMIT 1
+        `,
+        [mark.studentId, mark.subjectId, req.user.userId]
+      );
+
+      if (authorizedRows.length === 0) {
+        validationErrors.push(`Subject ${mark.subjectId} not found or access denied`);
+        continue;
+      }
+
+      if (!authorizedRows[0].student_id) {
+        validationErrors.push(`Student ${mark.studentId} is not enrolled in subject ${mark.subjectId}`);
+      }
     }
 
-    const placeholders = subjectIds.map(() => '?').join(', ');
-    const [subjectRows] = await pool.execute(
-      `SELECT id FROM subjects WHERE id IN (${placeholders}) AND teacher_id = ?`,
-      [...subjectIds, teacherId]
-    );
-
-    if (subjectRows.length !== subjectIds.length) {
-      return res.status(404).json({ error: 'One or more subjects not found or access denied' });
+    if (validationErrors.length > 0) {
+      return res.status(400).json({ error: validationErrors[0] });
     }
 
-    // Process each mark entry
     const results = [];
     for (const mark of marksData) {
       const markId = uuidv4();
-      
+
       try {
         const examType = mark.examType || mapAssessmentToExamType(mark.assessment);
         const totalMarks = Number(mark.maxMarks);
         const obtainedMarks = Number(mark.obtainedMarks);
-        const percentage = totalMarks > 0 ? Number(((obtainedMarks / totalMarks) * 100).toFixed(2)) : 0;
 
-        await pool.execute(`
+        if (!Number.isFinite(totalMarks) || totalMarks <= 0) {
+          throw new Error('maxMarks must be greater than 0');
+        }
+
+        if (!Number.isFinite(obtainedMarks) || obtainedMarks < 0 || obtainedMarks > totalMarks) {
+          throw new Error('obtainedMarks must be between 0 and maxMarks');
+        }
+
+        const percentage = Number(((obtainedMarks / totalMarks) * 100).toFixed(2));
+
+        await pool.execute(
+          `
           INSERT INTO marks (id, student_id, subject_id, exam_type, marks_obtained, total_marks, percentage)
           VALUES (?, ?, ?, ?, ?, ?, ?)
-          ON DUPLICATE KEY UPDATE 
-          marks_obtained = VALUES(marks_obtained),
-          total_marks = VALUES(total_marks),
-          percentage = VALUES(percentage)
-        `, [markId, mark.studentId, mark.subjectId, examType, obtainedMarks, totalMarks, percentage]);
-        
+          ON DUPLICATE KEY UPDATE
+            marks_obtained = VALUES(marks_obtained),
+            total_marks = VALUES(total_marks),
+            percentage = VALUES(percentage),
+            updated_at = CURRENT_TIMESTAMP
+          `,
+          [markId, mark.studentId, mark.subjectId, examType, obtainedMarks, totalMarks, percentage]
+        );
+
         results.push({ success: true, studentId: mark.studentId });
       } catch (error) {
         console.error('Error saving mark for student', mark.studentId, error);
-        results.push({ success: false, studentId: mark.studentId, error: error.message });
+        results.push({
+          success: false,
+          studentId: mark.studentId,
+          error: error instanceof Error ? error.message : 'Failed to save mark',
+        });
       }
+    }
+
+    const failedResults = results.filter((result) => !result.success);
+    if (failedResults.length > 0) {
+      return res.status(400).json({
+        error: failedResults[0].error || 'Failed to save one or more marks',
+        results,
+      });
     }
 
     res.json({ results });
@@ -941,10 +983,20 @@ app.post('/api/teacher/marks', verifyJWT, async (req, res) => {
 // Start server
 async function startServer() {
   await initDB();
-  
-  app.listen(PORT, () => {
+
+  const server = app.listen(PORT, () => {
     console.log(`🚀 Node.js API server running on http://localhost:${PORT}`);
     console.log(`📡 API endpoints available at http://localhost:${PORT}/api`);
+  });
+
+  server.on('error', (error) => {
+    if (error.code === 'EADDRINUSE') {
+      console.error(`❌ Port ${PORT} is already in use. Stop the existing process on that port or change API_PORT in backend/.env.`);
+      return process.exit(1);
+    }
+
+    console.error('❌ Failed to start server:', error);
+    process.exit(1);
   });
 }
 

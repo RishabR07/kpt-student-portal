@@ -21,10 +21,18 @@ function mapAssessmentToExamType(assessment: string): "internals" | "midterm" | 
  */
 export async function saveMarks(marks: MarkEntry[]) {
   try {
-    const response = await apiFetch("/api/teacher/marks", {
+    const response = await apiFetch<{ results?: Array<{ success: boolean; studentId: string; error?: string }> }>("/api/teacher/marks", {
       method: "POST",
       body: JSON.stringify({ marks }),
     });
+
+    const failedResults = response.results?.filter((result) => !result.success) || [];
+    if (failedResults.length > 0) {
+      return {
+        success: false,
+        error: failedResults.map((result) => result.error || `Failed for student ${result.studentId}`).join(", "),
+      };
+    }
 
     return { success: true, data: response };
   } catch (error) {

@@ -200,11 +200,11 @@ serve(async (req) => {
           userId: resolvedUserId
         });
 
-      } catch (error) {
+      } catch (error: unknown) {
         results.push({
           email: student.email,
           success: false,
-          error: error.message || "Unknown error"
+          error: error instanceof Error ? error.message : "Unknown error"
         });
       }
     }

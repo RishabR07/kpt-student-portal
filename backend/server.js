@@ -122,13 +122,36 @@ async function verifyClerkToken(token) {
   return payload.sub || null;
 }
 
+async function fetchClerkUserMetadata(clerkUserId) {
+  if (!CLERK_SECRET_KEY) return {};
+  try {
+    const res = await fetch(`https://api.clerk.com/v1/users/${clerkUserId}`, {
+      headers: { Authorization: `Bearer ${CLERK_SECRET_KEY}` },
+    });
+    if (!res.ok) return {};
+    const data = await res.json();
+    return {
+      role: data.public_metadata?.role || 'student',
+      name: [data.first_name, data.last_name].filter(Boolean).join(' ') || 'User',
+      email: data.email_addresses?.[0]?.email_address || `${clerkUserId}@clerk.local`,
+    };
+  } catch {
+    return {};
+  }
+}
+
 async function ensureUserFromClerk(clerkUserId) {
   try {
     const [rows] = await pool.execute('SELECT id FROM users WHERE clerk_user_id = ? LIMIT 1', [clerkUserId]);
     if (rows.length > 0) return rows[0].id;
 
+    // Fetch role & profile from Clerk public metadata
+    const clerkMeta = await fetchClerkUserMetadata(clerkUserId);
+    const role = clerkMeta.role || 'student';
+    const name = clerkMeta.name || 'User';
+    const email = clerkMeta.email || `${clerkUserId}@clerk.local`;
+
     const internalId = uuidv4();
-    const email = `${clerkUserId}@clerk.local`;
 
     await pool.execute(
       'INSERT INTO users (id, email, password_hash, clerk_user_id) VALUES (?, ?, ?, ?)',
@@ -137,19 +160,26 @@ async function ensureUserFromClerk(clerkUserId) {
 
     await pool.execute(
       'INSERT INTO profiles (id, name, email) VALUES (?, ?, ?)',
-      [internalId, 'User', email]
+      [internalId, name, email]
     );
 
-    // Default role for local dev. Change later in DB as needed.
     await pool.execute(
       'INSERT INTO user_roles (id, user_id, role) VALUES (?, ?, ?)',
-      [uuidv4(), internalId, 'teacher']
+      [uuidv4(), internalId, role]
     );
 
-    await pool.execute(
-      'INSERT INTO teachers (id, user_id, employee_id) VALUES (?, ?, ?)',
-      [uuidv4(), internalId, 'EMP' + Math.floor(Math.random() * 10000)]
-    );
+    // Create role-specific record
+    if (role === 'teacher') {
+      await pool.execute(
+        'INSERT INTO teachers (id, user_id, employee_id) VALUES (?, ?, ?)',
+        [uuidv4(), internalId, 'EMP' + Math.floor(Math.random() * 10000)]
+      );
+    } else if (role === 'student') {
+      await pool.execute(
+        'INSERT INTO students (id, user_id, roll_number) VALUES (?, ?, ?)',
+        [uuidv4(), internalId, 'STU' + Math.floor(Math.random() * 10000)]
+      );
+    }
 
     return internalId;
   } catch (error) {

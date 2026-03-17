@@ -215,9 +215,24 @@ async function verifyJWT(req, res, next) {
     const internalId = await ensureUserFromClerk(clerkSub);
     const user = await getUserById(internalId);
 
-    // Get current role from Clerk metadata (more up-to-date)
+    // Try to get role from Clerk Backend API
     const clerkMetadata = await fetchClerkUserMetadata(clerkSub);
-    const currentRole = clerkMetadata?.role || user?.role || 'student';
+    let currentRole = clerkMetadata?.role;
+
+    // If Clerk Backend API didn't return a role (e.g. no CLERK_SECRET_KEY),
+    // try decoding the JWT payload to read Clerk's public_metadata
+    if (!currentRole) {
+      const jwtPayload = decodeJwtPayloadUnsafe(token);
+      // Clerk session JWTs may include metadata depending on template config
+      currentRole = jwtPayload?.metadata?.role || jwtPayload?.public_metadata?.role;
+    }
+
+    // Fall back to DB role, then default to 'student'
+    if (!currentRole) {
+      currentRole = user?.role || 'student';
+    }
+
+    console.log(`[Auth] Clerk user ${clerkSub} → internal ${internalId}, role: ${currentRole} (clerkAPI: ${clerkMetadata?.role || 'n/a'}, db: ${user?.role || 'n/a'})`);
 
     req.user = { userId: internalId, role: currentRole, clerkSub };
     return next();

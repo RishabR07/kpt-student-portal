@@ -1,126 +1,43 @@
-import { Users, ClipboardList, GraduationCap, BookOpen, TrendingUp, AlertCircle } from "lucide-react";
+import { Users, ClipboardList, GraduationCap, BookOpen, AlertCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import StatCard from "@/components/StatCard";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { supabase } from "@/lib/supabase";
-
-interface DashboardStats {
-  totalStudents: number;
-  totalTeachers: number;
-  totalSubjects: number;
-  attendanceRate: number;
-}
-
-interface Announcement {
-  id: string;
-  title: string;
-  author_name: string;
-  created_at: string;
-}
-
-interface DepartmentData {
-  department: string;
-  studentCount: number;
-  subjectCount: number;
-}
+import {
+  getAdminDashboardData,
+  type AdminDashboardData,
+} from "@/services/adminDashboardService";
 
 const AdminDashboard = () => {
-  const [stats, setStats] = useState<DashboardStats>({
+  const [stats, setStats] = useState<AdminDashboardData["stats"]>({
     totalStudents: 0,
     totalTeachers: 0,
     totalSubjects: 0,
     attendanceRate: 0,
   });
-  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
-  const [departments, setDepartments] = useState<DepartmentData[]>([]);
+  const [announcements, setAnnouncements] = useState<AdminDashboardData["announcements"]>([]);
+  const [departments, setDepartments] = useState<AdminDashboardData["departments"]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const fetchDashboardData = async () => {
       try {
         setLoading(true);
+        setError(null);
 
-        // Fetch total students
-        const { count: studentCount } = await supabase
-          .from('user_roles')
-          .select('*', { count: 'exact', head: true })
-          .eq('role', 'student');
+        const result = await getAdminDashboardData();
 
-        // Fetch total teachers
-        const { count: teacherCount } = await supabase
-          .from('user_roles')
-          .select('*', { count: 'exact', head: true })
-          .eq('role', 'teacher');
+        if (!result.success || !result.data) {
+          throw new Error(result.error || "Failed to fetch dashboard data");
+        }
 
-        // Fetch total subjects
-        const { count: subjectCount } = await supabase
-          .from('subjects')
-          .select('*', { count: 'exact', head: true });
-
-        // Fetch attendance rate (calculate from attendance records)
-        const { data: attendanceData } = await supabase
-          .from('attendance')
-          .select('status');
-
-        const attendanceRate = attendanceData && attendanceData.length > 0 
-          ? (attendanceData.filter(a => a.status === 'present').length / attendanceData.length) * 100
-          : 0;
-
-        // Fetch recent announcements
-        const { data: announcementData } = await supabase
-          .from('announcements')
-          .select('id, title, author_name, created_at')
-          .order('created_at', { ascending: false })
-          .limit(3);
-
-        // Fetch department-wise data
-        const { data: profileData } = await supabase
-          .from('profiles')
-          .select('department')
-          .not('department', 'is', null);
-
-        const { data: subjectData } = await supabase
-          .from('subjects')
-          .select('department');
-
-        // Calculate department statistics
-        const deptMap = new Map<string, { students: number; subjects: number }>();
-        
-        profileData?.forEach(profile => {
-          if (profile.department) {
-            const dept = deptMap.get(profile.department) || { students: 0, subjects: 0 };
-            dept.students++;
-            deptMap.set(profile.department, dept);
-          }
-        });
-
-        subjectData?.forEach(subject => {
-          if (subject.department) {
-            const dept = deptMap.get(subject.department) || { students: 0, subjects: 0 };
-            dept.subjects++;
-            deptMap.set(subject.department, dept);
-          }
-        });
-
-        const departmentStats = Array.from(deptMap.entries()).map(([department, data]) => ({
-          department,
-          studentCount: data.students,
-          subjectCount: data.subjects,
-        }));
-
-        setStats({
-          totalStudents: studentCount || 0,
-          totalTeachers: teacherCount || 0,
-          totalSubjects: subjectCount || 0,
-          attendanceRate: Number(attendanceRate.toFixed(1)),
-        });
-
-        setAnnouncements(announcementData || []);
-        setDepartments(departmentStats);
-
+        setStats(result.data.stats);
+        setAnnouncements(result.data.announcements);
+        setDepartments(result.data.departments);
       } catch (error) {
-        console.error('Error fetching dashboard data:', error);
+        console.error("Error fetching dashboard data:", error);
+        setError(error instanceof Error ? error.message : "Failed to fetch dashboard data");
       } finally {
         setLoading(false);
       }
@@ -138,6 +55,15 @@ const AdminDashboard = () => {
             <div key={i} className="h-24 bg-muted animate-pulse rounded-lg" />
           ))}
         </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="text-center py-12">
+        <PageHeader title="Admin Dashboard" description="Overview of institutional data and analytics" />
+        <p className="text-muted-foreground mt-4">{error}</p>
       </div>
     );
   }
@@ -166,7 +92,7 @@ const AdminDashboard = () => {
                   <div>
                     <p className="text-sm font-medium">{announcement.title}</p>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      {announcement.author_name} · {new Date(announcement.created_at).toLocaleDateString()}
+                      {announcement.author_name} - {new Date(announcement.created_at).toLocaleDateString()}
                     </p>
                   </div>
                 </div>

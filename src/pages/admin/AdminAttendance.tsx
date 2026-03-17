@@ -5,48 +5,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Download, Calendar, Users, UserX } from "lucide-react";
-import { supabase } from "@/lib/supabase";
 import { useToast } from "@/hooks/use-toast";
+import { getAdminAttendance, type AttendanceRecord, type AttendanceStats } from "@/services/attendanceService";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-
-interface AttendanceRecord {
-  id: string;
-  student_name: string;
-  subject_name: string;
-  date: string;
-  status: "present" | "absent" | "leave";
-}
-
-interface AttendanceStats {
-  todayRecords: number;
-  presentToday: number;
-  absentToday: number;
-}
-
-interface AttendanceData {
-  id: string;
-  attendance_date: string;
-  status: 'present' | 'absent' | 'leave';
-  student_id: string;
-  subject_id: string;
-}
-
-interface StudentData {
-  id: string;
-  user_id: string;
-  roll_number: string;
-}
-
-interface ProfileData {
-  id: string;
-  name: string | null;
-}
-
-interface SubjectData {
-  id: string;
-  name: string;
-}
 
 const AdminAttendance = () => {
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
@@ -65,115 +27,16 @@ const AdminAttendance = () => {
       try {
         setLoading(true);
 
-        // Get today's date
-        const today = new Date().toISOString().split('T')[0];
-
-        // Fetch attendance records with student and subject information
-        const { data: attendanceData, error: attendanceError } = await supabase
-          .from("attendance")
-          .select(`
-            id,
-            attendance_date,
-            status,
-            student_id,
-            subject_id
-          `)
-          .order("attendance_date", { ascending: false })
-          .limit(50);
-
-        if (attendanceError) {
-          console.error('Error fetching attendance:', attendanceError);
-          throw attendanceError;
+        const result = await getAdminAttendance(50);
+        
+        if (!result.success) {
+          throw new Error(result.error || "Failed to load attendance data");
         }
 
-        // Fetch student names
-        const studentIds = attendanceData?.map(a => a.student_id).filter(Boolean) || [];
-        const { data: studentsData } = await supabase
-          .from("students")
-          .select(`
-            id,
-            user_id,
-            roll_number
-          `)
-          .in("id", studentIds);
-
-        // Fallback: legacy attendance rows may store auth user_id in attendance.student_id
-        const knownStudentIds = new Set((studentsData || []).map((s: StudentData) => s.id));
-        const missingStudentIds = studentIds.filter((id) => !knownStudentIds.has(id));
-
-        let legacyStudentsData: StudentData[] = [];
-        if (missingStudentIds.length > 0) {
-          const { data: legacyStudents } = await supabase
-            .from("students")
-            .select("id, user_id, roll_number")
-            .in("user_id", missingStudentIds);
-
-          legacyStudentsData = (legacyStudents as StudentData[]) || [];
+        if (result.data) {
+          setAttendanceRecords(result.data.records);
+          setStats(result.data.stats);
         }
-
-        const allStudents: StudentData[] = [
-          ...((studentsData as StudentData[]) || []),
-          ...legacyStudentsData,
-        ];
-
-        // Fetch profiles for the resolved students
-        const profileUserIds = Array.from(new Set(allStudents.map((s) => s.user_id).filter(Boolean)));
-        const { data: profilesData } = profileUserIds.length
-          ? await supabase
-              .from("profiles")
-              .select("id, name")
-              .in("id", profileUserIds)
-          : { data: [] as ProfileData[] };
-
-        // Fetch subject names
-        const subjectIds = attendanceData?.map(a => a.subject_id).filter(Boolean) || [];
-        const { data: subjectsData } = await supabase
-          .from("subjects")
-          .select("id, name")
-          .in("id", subjectIds);
-
-        const profileMap = (profilesData as ProfileData[] | null)?.reduce((acc, profile) => {
-          acc[profile.id] = profile.name || "";
-          return acc;
-        }, {} as Record<string, string>) || {};
-
-        // Create lookup maps
-        const studentMap = allStudents.reduce((acc, student) => {
-          const studentName = profileMap[student.user_id] || student.roll_number || "Unknown Student";
-
-          // Primary key: students.id (expected schema)
-          acc[student.id] = studentName;
-
-          // Legacy key: attendance.student_id stored as auth user id
-          acc[student.user_id] = studentName;
-
-          return acc;
-        }, {} as Record<string, string>);
-
-        const subjectMap = subjectsData?.reduce((acc, subject: SubjectData) => {
-          acc[subject.id] = subject.name;
-          return acc;
-        }, {} as Record<string, string>) || {};
-
-        // Transform data to match our interface
-        const transformedData: AttendanceRecord[] = attendanceData?.map(record => ({
-          id: record.id,
-          student_name: studentMap[record.student_id] || 'Unknown Student',
-          subject_name: subjectMap[record.subject_id] || 'Unknown Subject',
-          date: record.attendance_date,
-          status: record.status,
-        })) || [];
-
-        setAttendanceRecords(transformedData);
-
-        // Calculate today's statistics
-        const todayStats = transformedData.filter(record => record.date === today);
-        setStats({
-          todayRecords: todayStats.length,
-          presentToday: todayStats.filter(record => record.status === 'present').length,
-          absentToday: todayStats.filter(record => record.status === 'absent').length,
-        });
-
       } catch (error) {
         console.error('Error fetching attendance data:', error);
         toast({
@@ -190,6 +53,19 @@ const AdminAttendance = () => {
   }, [toast]);
 
   // Export to PDF functionality
+  const formatDate = (dateString: string) => {
+    try {
+      const date = new Date(dateString);
+      return date.toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric'
+      });
+    } catch {
+      return dateString;
+    }
+  };
+
   const exportToPDF = async () => {
     setExporting(true);
     try {
@@ -220,7 +96,7 @@ const AdminAttendance = () => {
         body: attendanceRecords.map((record) => [
           record.student_name,
           record.subject_name,
-          record.date,
+          formatDate(record.date),
           record.status.toUpperCase(),
         ]),
         styles: { fontSize: 9 },
@@ -345,7 +221,7 @@ const AdminAttendance = () => {
                   <TableRow key={record.id}>
                     <TableCell className="font-medium">{record.student_name}</TableCell>
                     <TableCell className="text-muted-foreground">{record.subject_name}</TableCell>
-                    <TableCell className="text-muted-foreground">{record.date}</TableCell>
+                    <TableCell className="text-muted-foreground">{formatDate(record.date)}</TableCell>
                     <TableCell>
                       <Badge
                         variant={record.status === "present" ? "default" : "secondary"}

@@ -215,7 +215,11 @@ async function verifyJWT(req, res, next) {
     const internalId = await ensureUserFromClerk(clerkSub);
     const user = await getUserById(internalId);
 
-    req.user = { userId: internalId, role: user?.role || 'teacher', clerkSub };
+    // Get current role from Clerk metadata (more up-to-date)
+    const clerkMetadata = await fetchClerkUserMetadata(clerkSub);
+    const currentRole = clerkMetadata?.role || user?.role || 'student';
+
+    req.user = { userId: internalId, role: currentRole, clerkSub };
     return next();
   } catch (error) {
     console.error('Auth error:', error);
@@ -306,7 +310,7 @@ app.post('/api/auth/login', async (req, res) => {
       );
       
       // Determine role based on email
-      let userRole = 'teacher'; // default
+      let userRole = 'student'; // default to student
       if (email === 'shettyrishab10@gmail.com') {
         userRole = 'admin';
       }
@@ -321,7 +325,7 @@ app.post('/api/auth/login', async (req, res) => {
       if (userRole === 'admin') {
         // Admin users don't need teacher records
         user = { id: userId, role: 'admin' };
-      } else {
+      } else if (userRole === 'teacher') {
         // Create teacher
         await pool.execute(
           'INSERT INTO teachers (id, user_id, employee_id) VALUES (?, ?, ?)',
@@ -329,6 +333,14 @@ app.post('/api/auth/login', async (req, res) => {
         );
         
         user = { id: userId, role: 'teacher' };
+      } else {
+        // Create student
+        await pool.execute(
+          'INSERT INTO students (id, user_id, roll_number, semester) VALUES (?, ?, ?, ?)',
+          [uuidv4(), userId, 'ROLL' + Math.floor(Math.random() * 10000), 1]
+        );
+        
+        user = { id: userId, role: 'student' };
       }
     } else {
       user = await getUserById(userRows[0].id);
@@ -344,9 +356,39 @@ app.post('/api/auth/login', async (req, res) => {
 
 app.get('/api/auth/me', verifyJWT, async (req, res) => {
   try {
-    const user = await getUserById(req.user.userId);
+    let user = await getUserById(req.user.userId);
     if (!user) {
-      return res.status(404).json({ error: 'User not found' });
+      // User not found in MySQL, create basic record from JWT payload
+      const email = req.user.email || 'unknown@example.com';
+      const name = req.user.name || email.split('@')[0];
+      
+      // Create user record
+      await pool.execute(
+        'INSERT INTO users (id, email) VALUES (?, ?)',
+        [req.user.userId, email]
+      );
+      
+      // Create role record based on JWT payload or default to student
+      const role = req.user.role || 'student';
+      await pool.execute(
+        'INSERT INTO user_roles (id, user_id, role) VALUES (?, ?, ?)',
+        [uuidv4(), req.user.userId, role]
+      );
+      
+      // Create corresponding record based on role
+      if (role === 'student') {
+        await pool.execute(
+          'INSERT INTO students (id, user_id, enrollment_year) VALUES (?, ?, ?)',
+          [uuidv4(), req.user.userId, new Date().getFullYear()]
+        );
+      } else if (role === 'teacher') {
+        await pool.execute(
+          'INSERT INTO teachers (id, user_id, employee_id) VALUES (?, ?, ?)',
+          [uuidv4(), req.user.userId, 'EMP' + Math.floor(Math.random() * 10000)]
+        );
+      }
+      
+      user = { id: req.user.userId, email, name, role };
     }
     res.json({ user });
   } catch (error) {
@@ -761,6 +803,955 @@ app.get('/api/teacher/dashboard', verifyJWT, async (req, res) => {
   } catch (error) {
     console.error('Teacher dashboard error:', error);
     res.status(500).json({ error: 'Failed to fetch dashboard data' });
+  }
+});
+
+// Student dashboard
+app.get('/api/student/dashboard', verifyJWT, async (req, res) => {
+  try {
+    // Use role from JWT token (which comes from Clerk metadata)
+    const userRole = req.user.role;
+    
+    // If role in token is not student, deny access
+    if (userRole && userRole !== 'student') {
+      return res.status(403).json({ error: 'Access denied. Student role required.' });
+    }
+
+    // Get student record
+    let [studentRows] = await pool.execute(
+      'SELECT id FROM students WHERE user_id = ?',
+      [req.user.userId]
+    );
+
+    // If no student record, create one
+    if (studentRows.length === 0) {
+      const studentId = uuidv4();
+      await pool.execute(
+        'INSERT INTO students (id, user_id, enrollment_year) VALUES (?, ?, ?)',
+        [studentId, req.user.userId, new Date().getFullYear()]
+      );
+      studentRows = [{ id: studentId }];
+    }
+
+    const studentId = studentRows[0].id;
+
+    // Get attendance data
+    const [attendanceRows] = await pool.execute(`
+      SELECT 
+        SUM(CASE WHEN status = 'present' THEN 1 ELSE 0 END) as present,
+        COUNT(*) as total
+      FROM attendance
+      WHERE student_id = ?
+    `, [studentId]);
+
+    const attendance = attendanceRows[0] || { present: 0, total: 0 };
+    const attendanceRate = attendance.total > 0 
+      ? Math.round((attendance.present / attendance.total) * 100) 
+      : 0;
+
+    // Get marks data
+    const [marksRows] = await pool.execute(`
+      SELECT 
+        m.marks_obtained,
+        m.total_marks,
+        s.name as subject_name,
+        m.exam_type,
+        m.id
+      FROM marks m
+      JOIN subjects s ON m.subject_id = s.id
+      WHERE m.student_id = ?
+      ORDER BY m.created_at DESC
+      LIMIT 10
+    `, [studentId]);
+
+    const recentMarks = (marksRows || []).map((m) => {
+      const percentage = m.total_marks > 0 
+        ? Math.round((m.marks_obtained / m.total_marks) * 100) 
+        : 0;
+      return {
+        id: m.id,
+        subjectName: m.subject_name,
+        assessmentType: m.exam_type,
+        maxMarks: m.total_marks,
+        obtainedMarks: m.marks_obtained,
+        percentage
+      };
+    });
+
+    const averageMarks = recentMarks.length > 0
+      ? Math.round(recentMarks.reduce((sum, m) => sum + m.percentage, 0) / recentMarks.length)
+      : 0;
+
+    // Get enrolled subjects count
+    const [enrollmentRows] = await pool.execute(
+      'SELECT COUNT(*) as count FROM enrollments WHERE student_id = ? AND status = ?',
+      [studentId, 'enrolled']
+    );
+
+    const subjectsCount = enrollmentRows[0]?.count || 0;
+
+    // Get announcements for students
+    const [announcementRows] = await pool.execute(`
+      SELECT id, title, content, published_at
+      FROM announcements
+      WHERE target_role IN ('student', 'all') OR target_role IS NULL
+      ORDER BY published_at DESC
+      LIMIT 5
+    `);
+
+    const latestAnnouncements = (announcementRows || []).slice(0, 3).map((a) => ({
+      id: a.id,
+      title: a.title,
+      content: a.content || '',
+      createdAt: a.published_at || a.created_at
+    }));
+
+    res.json({
+      attendanceRate,
+      averageMarks,
+      subjectsCount,
+      announcementsCount: announcementRows?.length || 0,
+      recentMarks,
+      latestAnnouncements
+    });
+  } catch (error) {
+    console.error('Student dashboard error:', error);
+    res.status(500).json({ error: 'Failed to fetch dashboard data' });
+  }
+});
+
+// Student marks endpoint
+app.get('/api/student/marks', verifyJWT, async (req, res) => {
+  try {
+    // Use role from JWT token (which comes from Clerk metadata)
+    const userRole = req.user.role;
+    
+    // If role in token is not student, deny access
+    if (userRole && userRole !== 'student') {
+      return res.status(403).json({ error: 'Access denied. Student role required.' });
+    }
+
+    // Get student record
+    let [studentRows] = await pool.execute(
+      'SELECT id FROM students WHERE user_id = ?',
+      [req.user.userId]
+    );
+
+    // If no student record, create one
+    if (studentRows.length === 0) {
+      const studentId = uuidv4();
+      await pool.execute(
+        'INSERT INTO students (id, user_id, enrollment_year) VALUES (?, ?, ?)',
+        [studentId, req.user.userId, new Date().getFullYear()]
+      );
+      studentRows = [{ id: studentId }];
+    }
+
+    const studentId = studentRows[0].id;
+
+    // Get marks data
+    const [marksRows] = await pool.execute(`
+      SELECT 
+        m.marks_obtained,
+        m.total_marks,
+        s.name as subject_name,
+        m.exam_type,
+        m.id
+      FROM marks m
+      JOIN subjects s ON m.subject_id = s.id
+      WHERE m.student_id = ?
+      ORDER BY m.created_at DESC
+    `, [studentId]);
+
+    const marks = (marksRows || []).map((m) => ({
+      id: m.id,
+      subjectName: m.subject_name,
+      assessmentType: m.exam_type,
+      maxMarks: m.total_marks,
+      obtainedMarks: m.marks_obtained,
+      percentage: m.total_marks > 0 
+        ? Math.round((m.marks_obtained / m.total_marks) * 100) 
+        : 0
+    }));
+
+    res.json({ marks });
+  } catch (error) {
+    console.error('Student marks error:', error);
+    res.status(500).json({ error: 'Failed to fetch marks data' });
+  }
+});
+
+// Student attendance endpoint
+app.get('/api/student/attendance', verifyJWT, async (req, res) => {
+  try {
+    // Use role from JWT token (which comes from Clerk metadata)
+    const userRole = req.user.role;
+    
+    // If role in token is not student, deny access
+    if (userRole && userRole !== 'student') {
+      return res.status(403).json({ error: 'Access denied. Student role required.' });
+    }
+
+    // Get student record
+    let [studentRows] = await pool.execute(
+      'SELECT id FROM students WHERE user_id = ?',
+      [req.user.userId]
+    );
+
+    // If no student record, create one
+    if (studentRows.length === 0) {
+      const studentId = uuidv4();
+      await pool.execute(
+        'INSERT INTO students (id, user_id, enrollment_year) VALUES (?, ?, ?)',
+        [studentId, req.user.userId, new Date().getFullYear()]
+      );
+      studentRows = [{ id: studentId }];
+    }
+
+    const studentId = studentRows[0].id;
+
+    // Get attendance data with subject info
+    const [attendanceRows] = await pool.execute(`
+      SELECT 
+        a.id,
+        a.attendance_date as date,
+        a.status,
+        s.name as subject_name,
+        s.code as subject_code
+      FROM attendance a
+      JOIN subjects s ON a.subject_id = s.id
+      WHERE a.student_id = ?
+      ORDER BY a.attendance_date DESC
+    `, [studentId]);
+
+    const attendanceHistory = (attendanceRows || []).map((a) => ({
+      id: a.id,
+      date: a.date,
+      subjectName: a.subject_name,
+      subjectCode: a.subject_code,
+      status: a.status
+    }));
+
+    // Calculate subject-wise stats
+    const subjectMap = new Map();
+    (attendanceRows || []).forEach((a) => {
+      const key = a.subject_name;
+      if (!subjectMap.has(key)) {
+        subjectMap.set(key, { id: key, name: a.subject_name, code: a.subject_code, present: 0, total: 0, rate: 0 });
+      }
+      const stats = subjectMap.get(key);
+      stats.total++;
+      if (a.status === 'present') stats.present++;
+      stats.rate = stats.total > 0 ? Math.round((stats.present / stats.total) * 100) : 0;
+    });
+
+    const subjectStats = Array.from(subjectMap.values());
+
+    res.json({ attendanceHistory, subjectStats });
+  } catch (error) {
+    console.error('Student attendance error:', error);
+    res.status(500).json({ error: 'Failed to fetch attendance data' });
+  }
+});
+
+// Admin dashboard
+app.get('/api/admin/dashboard', verifyJWT, async (req, res) => {
+  try {
+    const [roleRows] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (roleRows.length === 0 || roleRows[0].role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied. Admin role required.' });
+    }
+
+    const [
+      studentCountRows,
+      teacherCountRows,
+      subjectCountRows,
+      attendanceRows,
+      announcementRows,
+      studentDeptRows,
+      subjectDeptRows
+    ] = await Promise.all([
+      pool.execute("SELECT COUNT(*) AS count FROM user_roles WHERE role = 'student'"),
+      pool.execute("SELECT COUNT(*) AS count FROM user_roles WHERE role = 'teacher'"),
+      pool.execute("SELECT COUNT(*) AS count FROM subjects"),
+      pool.execute(`
+        SELECT
+          SUM(CASE WHEN status = 'present' THEN 1 ELSE 0 END) AS presentCount,
+          COUNT(*) AS totalCount
+        FROM attendance
+      `),
+      pool.execute(`
+        SELECT a.id, a.title,
+               COALESCE(p.name, 'System') AS author_name,
+               COALESCE(a.published_at, a.created_at) AS created_at
+        FROM announcements a
+        LEFT JOIN profiles p ON p.id = a.author_id
+        ORDER BY a.published_at DESC
+        LIMIT 3
+      `),
+      pool.execute(`
+        SELECT p.department, COUNT(*) AS studentCount
+        FROM profiles p
+        JOIN user_roles ur ON ur.user_id = p.id
+        WHERE ur.role = 'student' AND p.department IS NOT NULL AND p.department <> ''
+        GROUP BY p.department
+      `),
+      pool.execute(`
+        SELECT p.department, COUNT(*) AS subjectCount
+        FROM subjects s
+        JOIN teachers t ON s.teacher_id = t.id
+        JOIN profiles p ON t.user_id = p.id
+        WHERE p.department IS NOT NULL AND p.department <> ''
+        GROUP BY p.department
+      `),
+    ]);
+
+    const studentCount = Number((studentCountRows[0] && studentCountRows[0][0]?.count) || 0);
+    const teacherCount = Number((teacherCountRows[0] && teacherCountRows[0][0]?.count) || 0);
+    const subjectCount = Number((subjectCountRows[0] && subjectCountRows[0][0]?.count) || 0);
+
+    const attendanceRow = attendanceRows[0] && attendanceRows[0][0] ? attendanceRows[0][0] : { presentCount: 0, totalCount: 0 };
+    const totalCount = Number(attendanceRow.totalCount || 0);
+    const presentCount = Number(attendanceRow.presentCount || 0);
+    const attendanceRate = totalCount > 0 ? Number(((presentCount / totalCount) * 100).toFixed(1)) : 0;
+
+    const studentDeptMap = new Map();
+    (studentDeptRows[0] || []).forEach((row) => {
+      if (!row.department) return;
+      studentDeptMap.set(String(row.department), {
+        department: String(row.department),
+        studentCount: Number(row.studentCount || 0),
+        subjectCount: 0,
+      });
+    });
+
+    (subjectDeptRows[0] || []).forEach((row) => {
+      if (!row.department) return;
+      const key = String(row.department);
+      const existing = studentDeptMap.get(key) || {
+        department: key,
+        studentCount: 0,
+        subjectCount: 0,
+      };
+      existing.subjectCount = Number(row.subjectCount || 0);
+      studentDeptMap.set(key, existing);
+    });
+
+    const departments = Array.from(studentDeptMap.values()).sort((a, b) =>
+      String(a.department).localeCompare(String(b.department))
+    );
+
+    res.json({
+      data: {
+        stats: {
+          totalStudents: studentCount,
+          totalTeachers: teacherCount,
+          totalSubjects: subjectCount,
+          attendanceRate,
+        },
+        announcements: announcementRows[0] || [],
+        departments,
+      },
+    });
+  } catch (error) {
+    console.error('Admin dashboard error:', error);
+    res.status(500).json({ error: 'Failed to fetch admin dashboard data' });
+  }
+});
+
+// Admin user management endpoints
+app.get('/api/admin/users', verifyJWT, async (req, res) => {
+  try {
+    const [roleRows] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (roleRows.length === 0 || roleRows[0].role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied. Admin role required.' });
+    }
+
+    const search = req.query.search ? String(req.query.search) : '';
+    const roleFilter = req.query.role ? String(req.query.role) : '';
+
+    let query = `
+      SELECT 
+        p.id,
+        p.name,
+        p.email,
+        p.department,
+        p.created_at,
+        COALESCE(ur.role, 'student') as role,
+        s.roll_number,
+        s.semester,
+        t.employee_id
+      FROM profiles p
+      LEFT JOIN user_roles ur ON p.id = ur.user_id
+      LEFT JOIN students s ON p.id = s.user_id
+      LEFT JOIN teachers t ON p.id = t.user_id
+      WHERE 1=1
+    `;
+    const params = [];
+
+    if (search) {
+      query += ` AND (p.name LIKE ? OR p.email LIKE ?)`;
+      params.push(`%${search}%`, `%${search}%`);
+    }
+
+    if (roleFilter) {
+      query += ` AND ur.role = ?`;
+      params.push(roleFilter);
+    }
+
+    query += ` ORDER BY p.created_at DESC`;
+
+    const [users] = await pool.execute(query, params);
+
+    res.json({ 
+      users: (users || []).map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        department: u.department || 'Not specified',
+        role: u.role || 'student',
+        created_at: u.created_at,
+        roll_number: u.roll_number,
+        semester: u.semester,
+        employee_id: u.employee_id
+      }))
+    });
+  } catch (error) {
+    console.error('Admin users error:', error);
+    res.status(500).json({ error: 'Failed to fetch users' });
+  }
+});
+
+// Create new user
+app.post('/api/admin/users', verifyJWT, async (req, res) => {
+  try {
+    const [roleRows] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (roleRows.length === 0 || roleRows[0].role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied. Admin role required.' });
+    }
+
+    const { name, email, role, department, roll_number, semester, employee_id } = req.body;
+
+    if (!name || !email) {
+      return res.status(400).json({ error: 'Name and email are required' });
+    }
+
+    // Check if email already exists
+    const [existing] = await pool.execute('SELECT id FROM profiles WHERE email = ?', [email]);
+    if (existing.length > 0) {
+      return res.status(400).json({ error: 'Email already exists' });
+    }
+
+    const userId = crypto.randomUUID();
+    const passwordHash = 'temp-' + Math.random().toString(36).slice(2);
+
+    // Create user
+    await pool.execute(
+      'INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)',
+      [userId, email, passwordHash]
+    );
+
+    // Create profile
+    await pool.execute(
+      'INSERT INTO profiles (id, name, email, department) VALUES (?, ?, ?, ?)',
+      [userId, name, email, department || null]
+    );
+
+    // Create role
+    await pool.execute(
+      'INSERT INTO user_roles (user_id, role) VALUES (?, ?)',
+      [userId, role || 'student']
+    );
+
+    // Create role-specific record
+    if (role === 'student') {
+      await pool.execute(
+        'INSERT INTO students (user_id, roll_number, semester, enrollment_year) VALUES (?, ?, ?, ?)',
+        [userId, roll_number || null, semester ? parseInt(semester) : null, new Date().getFullYear()]
+      );
+    } else if (role === 'teacher') {
+      await pool.execute(
+        'INSERT INTO teachers (user_id, employee_id) VALUES (?, ?)',
+        [userId, employee_id || null]
+      );
+    }
+
+    const tempPassword = Math.random().toString(36).slice(-8) + "A1!";
+
+    res.json({ 
+      success: true,
+      user: {
+        id: userId,
+        name,
+        email,
+        role: role || 'student',
+        department: department || 'Not specified'
+      },
+      tempPassword
+    });
+  } catch (error) {
+    console.error('Create user error:', error);
+    res.status(500).json({ error: 'Failed to create user' });
+  }
+});
+
+// Update user
+app.put('/api/admin/users/:id', verifyJWT, async (req, res) => {
+  try {
+    const [roleRows] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (roleRows.length === 0 || roleRows[0].role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied. Admin role required.' });
+    }
+
+    const userId = req.params.id;
+    const { name, email, role, department, roll_number, semester, employee_id } = req.body;
+
+    // Update profile
+    await pool.execute(
+      'UPDATE profiles SET name = ?, email = ?, department = ? WHERE id = ?',
+      [name, email, department || null, userId]
+    );
+
+    // Update role
+    const [existingRole] = await pool.execute('SELECT user_id FROM user_roles WHERE user_id = ?', [userId]);
+    if (existingRole.length > 0) {
+      await pool.execute('UPDATE user_roles SET role = ? WHERE user_id = ?', [role || 'student', userId]);
+    } else {
+      await pool.execute('INSERT INTO user_roles (user_id, role) VALUES (?, ?)', [userId, role || 'student']);
+    }
+
+    // Update role-specific records
+    if (role === 'student') {
+      const [existingStudent] = await pool.execute('SELECT user_id FROM students WHERE user_id = ?', [userId]);
+      if (existingStudent.length > 0) {
+        await pool.execute(
+          'UPDATE students SET roll_number = ?, semester = ? WHERE user_id = ?',
+          [roll_number || null, semester ? parseInt(semester) : null, userId]
+        );
+      } else {
+        await pool.execute(
+          'INSERT INTO students (user_id, roll_number, semester, enrollment_year) VALUES (?, ?, ?, ?)',
+          [userId, roll_number || null, semester ? parseInt(semester) : null, new Date().getFullYear()]
+        );
+      }
+    } else if (role === 'teacher') {
+      const [existingTeacher] = await pool.execute('SELECT user_id FROM teachers WHERE user_id = ?', [userId]);
+      if (existingTeacher.length > 0) {
+        await pool.execute('UPDATE teachers SET employee_id = ? WHERE user_id = ?', [employee_id || null, userId]);
+      } else {
+        await pool.execute('INSERT INTO teachers (user_id, employee_id) VALUES (?, ?)', [userId, employee_id || null]);
+      }
+    }
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Update user error:', error);
+    res.status(500).json({ error: 'Failed to update user' });
+  }
+});
+
+// Delete user
+app.delete('/api/admin/users/:id', verifyJWT, async (req, res) => {
+  try {
+    const [roleRows] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (roleRows.length === 0 || roleRows[0].role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied. Admin role required.' });
+    }
+
+    const userId = req.params.id;
+
+    // Delete in correct order due to foreign keys
+    await pool.execute('DELETE FROM students WHERE user_id = ?', [userId]);
+    await pool.execute('DELETE FROM teachers WHERE user_id = ?', [userId]);
+    await pool.execute('DELETE FROM user_roles WHERE user_id = ?', [userId]);
+    await pool.execute('DELETE FROM profiles WHERE id = ?', [userId]);
+    await pool.execute('DELETE FROM users WHERE id = ?', [userId]);
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Delete user error:', error);
+    res.status(500).json({ error: 'Failed to delete user' });
+  }
+});
+
+// Reset user password
+app.post('/api/admin/users/:id/reset-password', verifyJWT, async (req, res) => {
+  try {
+    const [roleRows] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (roleRows.length === 0 || roleRows[0].role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied. Admin role required.' });
+    }
+
+    const userId = req.params.id;
+    const tempPassword = Math.random().toString(36).slice(-8) + "A1!";
+
+    // Update password in users table
+    await pool.execute(
+      'UPDATE users SET password_hash = ? WHERE id = ?',
+      ['reset-' + tempPassword, userId]
+    );
+
+    res.json({ 
+      success: true,
+      tempPassword
+    });
+  } catch (error) {
+    console.error('Reset password error:', error);
+    res.status(500).json({ error: 'Failed to reset password' });
+  }
+});
+
+// Admin announcement endpoints
+app.get('/api/admin/announcements', verifyJWT, async (req, res) => {
+  try {
+    const [roleRows] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (roleRows.length === 0 || roleRows[0].role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied. Admin role required.' });
+    }
+
+    const [announcements] = await pool.execute(`
+      SELECT 
+        a.id,
+        a.title,
+        a.content,
+        a.target_audience,
+        a.published_at,
+        a.created_at,
+        COALESCE(p.name, 'System') AS author_name
+      FROM announcements a
+      LEFT JOIN profiles p ON p.id = a.author_id
+      ORDER BY a.published_at DESC, a.created_at DESC
+    `);
+
+    res.json({ 
+      announcements: (announcements || []).map((a) => ({
+        id: a.id,
+        title: a.title,
+        content: a.content,
+        target_role: a.target_audience,
+        created_at: a.published_at || a.created_at,
+        profiles: { name: a.author_name }
+      }))
+    });
+  } catch (error) {
+    console.error('Admin announcements error:', error);
+    res.status(500).json({ error: 'Failed to fetch announcements' });
+  }
+});
+
+app.post('/api/admin/announcements', verifyJWT, async (req, res) => {
+  try {
+    const [roleRows] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (roleRows.length === 0 || roleRows[0].role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied. Admin role required.' });
+    }
+
+    const { title, content, target_audience } = req.body;
+
+    if (!title || !content) {
+      return res.status(400).json({ error: 'Title and content are required' });
+    }
+
+    if (!target_audience || !['all', 'students', 'teachers', 'admin'].includes(target_audience)) {
+      return res.status(400).json({ error: 'Invalid target audience' });
+    }
+
+    const announcementId = uuidv4();
+    const now = new Date().toISOString();
+
+    await pool.execute(
+      'INSERT INTO announcements (id, title, content, target_audience, author_id, published_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [announcementId, title, content, target_audience, req.user.userId, now, now]
+    );
+
+    res.json({ 
+      success: true,
+      id: announcementId,
+      title,
+      content,
+      target_audience,
+      published_at: now
+    });
+  } catch (error) {
+    console.error('Create admin announcement error:', error);
+    res.status(500).json({ error: 'Failed to create announcement' });
+  }
+});
+
+app.delete('/api/admin/announcements/:id', verifyJWT, async (req, res) => {
+  try {
+    const [roleRows] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (roleRows.length === 0 || roleRows[0].role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied. Admin role required.' });
+    }
+
+    const announcementId = req.params.id;
+
+    const [result] = await pool.execute('DELETE FROM announcements WHERE id = ?', [announcementId]);
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: 'Announcement not found' });
+    }
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Delete admin announcement error:', error);
+    res.status(500).json({ error: 'Failed to delete announcement' });
+  }
+});
+
+// Admin analytics endpoint
+app.get('/api/admin/analytics', verifyJWT, async (req, res) => {
+  try {
+    const [roleRows] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (roleRows.length === 0 || roleRows[0].role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied. Admin role required.' });
+    }
+
+    // Fetch all necessary data in parallel
+    const [
+      attendanceResult,
+      marksResult,
+      subjectsResult,
+      enrollmentsResult,
+      studentsResult,
+      profilesResult
+    ] = await Promise.all([
+      // Attendance data
+      pool.execute('SELECT status, attendance_date FROM attendance'),
+      
+      // Marks data for pass rate
+      pool.execute('SELECT marks_obtained, total_marks, student_id FROM marks'),
+      
+      // Active subjects
+      pool.execute('SELECT COUNT(*) as count FROM subjects'),
+      
+      // Total enrollments
+      pool.execute('SELECT COUNT(*) as count FROM enrollments WHERE status = "enrolled"'),
+      
+      // Students data with department info
+      pool.execute(`
+        SELECT s.id, p.department 
+        FROM students s 
+        LEFT JOIN profiles p ON s.user_id = p.id
+      `),
+      
+      // Profiles for department stats
+      pool.execute('SELECT department FROM profiles WHERE department IS NOT NULL AND department != ""')
+    ]);
+
+    // Extract data from results
+    const attendance = attendanceResult[0] || [];
+    const marks = marksResult[0] || [];
+    const activeCourses = subjectsResult[0][0]?.count || 0;
+    const totalEnrollment = enrollmentsResult[0][0]?.count || 0;
+    const students = studentsResult[0] || [];
+    const profiles = profilesResult[0] || [];
+
+    // Calculate analytics
+    const analytics = {
+      avgAttendance: calculateAverageAttendance(attendance),
+      passRate: calculatePassRate(marks),
+      activeCourses,
+      totalEnrollment,
+      attendanceTrends: calculateAttendanceTrends(attendance),
+      departmentPerformance: calculateDepartmentPerformance(students, marks)
+    };
+
+    res.json(analytics);
+  } catch (error) {
+    console.error('Admin analytics error:', error);
+    res.status(500).json({ error: 'Failed to fetch analytics data' });
+  }
+});
+
+// Helper functions for analytics calculations
+function calculateAverageAttendance(attendance) {
+  if (!attendance.length) return 0;
+  
+  const presentCount = attendance.filter(a => a.status === 'present').length;
+  return Math.round((presentCount / attendance.length) * 100);
+}
+
+function calculatePassRate(marks) {
+  if (!marks.length) return 0;
+  
+  const passCount = marks.filter(m => {
+    const percentage = m.total_marks > 0 ? (m.marks_obtained / m.total_marks) * 100 : 0;
+    return percentage >= 40;
+  }).length;
+  
+  return Math.round((passCount / marks.length) * 100);
+}
+
+function calculateAttendanceTrends(attendance) {
+  const now = new Date();
+  const trends = [];
+  
+  for (let i = 3; i >= 0; i--) {
+    const monthDate = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const monthName = monthDate.toLocaleDateString('en-US', { month: 'long' });
+    
+    const monthAttendance = attendance.filter(a => {
+      const attendanceDate = new Date(a.attendance_date);
+      return attendanceDate.getMonth() === monthDate.getMonth() && 
+             attendanceDate.getFullYear() === monthDate.getFullYear();
+    });
+    
+    const rate = monthAttendance.length > 0 
+      ? Math.round((monthAttendance.filter(a => a.status === 'present').length / monthAttendance.length) * 100)
+      : 0;
+    
+    trends.push({ month: monthName, rate });
+  }
+  
+  return trends;
+}
+
+function calculateDepartmentPerformance(students, marks) {
+  // Group students by department
+  const departmentGroups = students.reduce((acc, student) => {
+    const dept = student.department || 'Unknown';
+    if (!acc[dept]) acc[dept] = [];
+    acc[dept].push(student);
+    return acc;
+  }, {});
+
+  // Calculate performance for each department
+  return Object.entries(departmentGroups).map(([dept, deptStudents]) => {
+    const studentIds = deptStudents.map(s => s.id);
+    
+    // Get marks for students in this department
+    const deptMarks = marks.filter(m => studentIds.includes(m.student_id));
+    
+    // Calculate average marks
+    const avgMarks = deptMarks.length > 0
+      ? Math.round(
+          deptMarks.reduce((sum, m) => {
+            const percentage = m.total_marks > 0 ? (m.marks_obtained / m.total_marks) * 100 : 0;
+            return sum + percentage;
+          }, 0) / deptMarks.length
+        )
+      : 0;
+    
+    return {
+      dept,
+      avg: avgMarks,
+      students: deptStudents.length
+    };
+  }).sort((a, b) => b.avg - a.avg); // Sort by performance (highest first)
+}
+
+// Admin attendance endpoints
+app.get('/api/admin/attendance', verifyJWT, async (req, res) => {
+  try {
+    const [roleRows] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (roleRows.length === 0 || roleRows[0].role !== 'admin') {
+      return res.status(403).json({ error: 'Access denied. Admin role required.' });
+    }
+
+    const limit = req.query.limit ? parseInt(String(req.query.limit)) : 50;
+    const date = req.query.date ? String(req.query.date) : null;
+
+    let query = `
+      SELECT 
+        a.id,
+        a.attendance_date as date,
+        a.status,
+        COALESCE(p.name, s.roll_number, 'Unknown Student') as student_name,
+        sub.name as subject_name
+      FROM attendance a
+      LEFT JOIN students s ON a.student_id = s.id
+      LEFT JOIN profiles p ON s.user_id = p.id
+      LEFT JOIN subjects sub ON a.subject_id = sub.id
+      WHERE 1=1
+    `;
+    const params = [];
+
+    if (date) {
+      query += ` AND a.attendance_date = ?`;
+      params.push(date);
+    }
+
+    query += ` ORDER BY a.attendance_date DESC LIMIT ?`;
+    params.push(limit);
+
+    const [records] = await pool.execute(query, params);
+
+    // Get today's stats
+    const today = new Date().toISOString().split('T')[0];
+    const [todayStats] = await pool.execute(`
+      SELECT 
+        COUNT(*) as total,
+        SUM(CASE WHEN status = 'present' THEN 1 ELSE 0 END) as present,
+        SUM(CASE WHEN status = 'absent' THEN 1 ELSE 0 END) as absent
+      FROM attendance
+      WHERE attendance_date = ?
+    `, [today]);
+
+    const stats = todayStats[0] || { total: 0, present: 0, absent: 0 };
+
+    res.json({ 
+      records: (records || []).map((r) => ({
+        id: r.id,
+        student_name: r.student_name,
+        subject_name: r.subject_name || 'Unknown Subject',
+        date: r.date,
+        status: r.status
+      })),
+      stats: {
+        todayRecords: Number(stats.total || 0),
+        presentToday: Number(stats.present || 0),
+        absentToday: Number(stats.absent || 0)
+      }
+    });
+  } catch (error) {
+    console.error('Admin attendance error:', error);
+    res.status(500).json({ error: 'Failed to fetch attendance data' });
   }
 });
 

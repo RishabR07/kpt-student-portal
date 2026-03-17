@@ -10,27 +10,9 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
-import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/contexts/AuthContext";
+import { getAllEvents, createEvent, updateEvent, deleteEvent, type EventType, type EventStatus, type EventRow } from "@/services/eventService";
 import { CalendarDays, Loader2, MapPin, Pencil, Plus, RefreshCw, Trash2, Users } from "lucide-react";
-
-type EventType = "academic" | "workshop" | "sports" | "cultural" | "other";
-type EventStatus = "upcoming" | "ongoing" | "completed" | "cancelled";
-
-interface EventRow {
-  id: string;
-  title: string;
-  description: string | null;
-  event_type: EventType | null;
-  event_date: string;
-  location: string | null;
-  organizer_id: string | null;
-  capacity: number | null;
-  enrolled_count: number | null;
-  status: EventStatus;
-  created_at: string;
-  updated_at: string;
-}
 
 function extractErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message) return error.message;
@@ -89,9 +71,11 @@ export default function AdminEvents() {
   const loadEvents = async () => {
     setLoading(true);
     try {
-      const { data, error } = await supabase.from("events").select("*").order("event_date", { ascending: true });
-      if (error) throw error;
-      setEvents((data || []) as EventRow[]);
+      const result = await getAllEvents();
+      if (!result.success) {
+        throw new Error(result.error || "Failed to load events");
+      }
+      setEvents(result.data);
     } catch (error) {
       toast({
         title: "Error Loading Events",
@@ -119,22 +103,13 @@ export default function AdminEvents() {
     setDescription(e.description || "");
     setEventType((e.event_type || "academic") as EventType);
     setEventDate(e.event_date ? toDateTimeLocal(e.event_date) : "");
-    setLocation(e.location || "");
+    setLocation(e.venue || "");
     setCapacity(e.capacity === null || e.capacity === undefined ? "" : String(e.capacity));
     setStatus((e.status || "upcoming") as EventStatus);
     setShowDialog(true);
   };
 
   const handleSave = async () => {
-    if (!user?.id) {
-      toast({
-        title: "Not Authenticated",
-        description: "Please sign in again and retry.",
-        variant: "destructive",
-      });
-      return;
-    }
-
     if (!title.trim()) {
       toast({
         title: "Validation Error",
@@ -152,17 +127,17 @@ export default function AdminEvents() {
       return;
     }
 
-    const basePayload = {
+    const eventData = {
       title: title.trim(),
       description: description.trim() ? description.trim() : null,
       event_type: eventType,
       event_date: new Date(eventDate).toISOString(),
-      location: location.trim() ? location.trim() : null,
+      venue: location.trim() ? location.trim() : null,
       capacity: capacity.trim() ? Number(capacity) : null,
       status,
     };
 
-    if (basePayload.capacity !== null && Number.isNaN(basePayload.capacity)) {
+    if (eventData.capacity !== null && Number.isNaN(eventData.capacity)) {
       toast({
         title: "Validation Error",
         description: "Capacity must be a number",
@@ -174,12 +149,16 @@ export default function AdminEvents() {
     setSaving(true);
     try {
       if (editingId) {
-        const { error } = await supabase.from("events").update(basePayload).eq("id", editingId);
-        if (error) throw error;
+        const result = await updateEvent(editingId, eventData);
+        if (!result.success) {
+          throw new Error(result.error || "Failed to update event");
+        }
         toast({ title: "Event Updated", description: "Changes saved successfully." });
       } else {
-        const { error } = await supabase.from("events").insert({ ...basePayload, organizer_id: user.id });
-        if (error) throw error;
+        const result = await createEvent(eventData);
+        if (!result.success) {
+          throw new Error(result.error || "Failed to create event");
+        }
         toast({ title: "Event Created", description: "Event created successfully." });
       }
 
@@ -200,8 +179,10 @@ export default function AdminEvents() {
   const handleDelete = async (id: string) => {
     if (!confirm("Delete this event?")) return;
     try {
-      const { error } = await supabase.from("events").delete().eq("id", id);
-      if (error) throw error;
+      const result = await deleteEvent(id);
+      if (!result.success) {
+        throw new Error(result.error || "Failed to delete event");
+      }
       setEvents((prev) => prev.filter((e) => e.id !== id));
       toast({ title: "Event Deleted", description: "Event deleted successfully." });
     } catch (error) {
@@ -285,10 +266,10 @@ export default function AdminEvents() {
                         <CalendarDays className="h-4 w-4" />
                         {new Date(e.event_date).toLocaleString()}
                       </div>
-                      {e.location ? (
+                      {e.venue ? (
                         <div className="inline-flex items-center gap-1">
                           <MapPin className="h-4 w-4" />
-                          {e.location}
+                          {e.venue}
                         </div>
                       ) : null}
                       <div className="inline-flex items-center gap-1">

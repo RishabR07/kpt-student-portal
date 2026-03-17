@@ -9,8 +9,9 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { Plus, Send, Trash2, Loader2, Bell } from "lucide-react";
-import { supabase, supabaseAdmin } from "@/lib/supabase";
 import { useAuth } from "@/contexts/AuthContext";
+import { getAllAnnouncements, createAdminAnnouncement, deleteAdminAnnouncement } from "@/services/announcementService";
+import { getTeacherSubjectsList } from "@/services/teacherHelpers";
 
 interface Announcement {
   id: string;
@@ -45,7 +46,6 @@ const AdminAnnouncements = () => {
   const [subjects, setSubjects] = useState<{ id: string; name: string; code: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [posting, setPosting] = useState(false);
-  const db = supabaseAdmin ?? supabase;
 
   // Form state
   const [title, setTitle] = useState("");
@@ -58,27 +58,16 @@ const AdminAnnouncements = () => {
     const loadData = async () => {
       setLoading(true);
       try {
-        const { data: subjectsData, error: subjectsError } = await db
-          .from("subjects")
-          .select("id, name, code")
-          .order("name");
-
-        if (subjectsError) {
-          throw subjectsError;
-        }
+        // Load subjects
+        const subjectsData = await getTeacherSubjectsList();
         setSubjects(subjectsData || []);
 
-        const { data: announcementsData, error: announcementsError } = await db
-          .from("announcements")
-          .select("*, subjects(name, code), profiles!announcements_announced_by_profiles_fkey(name)")
-          .order("created_at", { ascending: false });
-
-        if (announcementsError) {
-          console.error('Error fetching announcements:', announcementsError);
-          throw announcementsError;
+        // Load announcements
+        const announcementsResult = await getAllAnnouncements();
+        if (!announcementsResult.success) {
+          throw new Error(announcementsResult.error || "Failed to load announcements");
         }
-
-        setAnnouncements(announcementsData || []);
+        setAnnouncements(announcementsResult.data);
       } catch (error) {
         console.error('Error loading data:', error);
         toast({
@@ -105,43 +94,23 @@ const AdminAnnouncements = () => {
       return;
     }
 
-    console.log('Creating announcement with data:', {
-      announced_by: user?.id,
-      teacher_id: null,
-      subject_id: selectedSubject === "all" ? null : selectedSubject,
-      title: title.trim(),
-      content: content.trim(),
-      target_role: targetRole,
-    });
-
     setPosting(true);
     try {
-      const { error: insertError } = await db.from("announcements").insert({
-        announced_by: user?.id,
-        teacher_id: null,
-        subject_id: selectedSubject === "all" ? null : selectedSubject,
+      const result = await createAdminAnnouncement({
         title: title.trim(),
         content: content.trim(),
-        target_role: targetRole,
+        targetRole: targetRole,
       });
 
-      console.log('Insert result:', { error: insertError });
-
-      if (insertError) {
-        console.error('Supabase insert error details:', insertError);
-        throw insertError;
+      if (!result.success) {
+        throw new Error(result.error || "Failed to create announcement");
       }
 
       // Refresh announcements
-      const { data: newData, error: refreshError } = await db
-        .from("announcements")
-        .select("*, subjects(name, code), profiles!announcements_announced_by_profiles_fkey(name)")
-        .order("created_at", { ascending: false });
-
-      if (refreshError) {
-        throw refreshError;
+      const announcementsResult = await getAllAnnouncements();
+      if (announcementsResult.success) {
+        setAnnouncements(announcementsResult.data);
       }
-      setAnnouncements(newData || []);
 
       // Reset form
       setTitle("");
@@ -171,10 +140,9 @@ const AdminAnnouncements = () => {
     if (!confirm("Delete this announcement?")) return;
 
     try {
-      const { error } = await db.from("announcements").delete().eq("id", id);
-
-      if (error) {
-        throw error;
+      const result = await deleteAdminAnnouncement(id);
+      if (!result.success) {
+        throw new Error(result.error || "Failed to delete announcement");
       }
 
       setAnnouncements(prev => prev.filter(a => a.id !== id));

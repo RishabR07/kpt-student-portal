@@ -49,19 +49,29 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         }
 
         if (isApiMode) {
-          // Fetch user profile from PHP backend
+          // Priority: Clerk metadata is the source of truth for roles
+          const clerkRole = (clerkUser.publicMetadata?.role as UserRole) || "student";
+          const clerkDepartment = (clerkUser.publicMetadata?.department as string) || undefined;
+          
+          // Try to get additional profile data from API
           try {
             const { user: apiUser } = await apiFetch<{ user: User }>("/api/auth/me");
-            setUser(apiUser);
+            // Use Clerk role, but API can provide additional data
+            setUser({
+              id: clerkUser.id,
+              name: apiUser?.name || clerkUser.fullName || clerkUser.firstName || "User",
+              email: clerkUser.primaryEmailAddress?.emailAddress || "",
+              role: clerkRole, // Always use Clerk's role
+              department: apiUser?.department || clerkDepartment,
+            });
           } catch {
-            // If API fails, use Clerk metadata
-            const role = (clerkUser.publicMetadata?.role as UserRole) || "student";
+            // If API fails, use Clerk metadata only
             setUser({
               id: clerkUser.id,
               name: clerkUser.fullName || clerkUser.firstName || "User",
               email: clerkUser.primaryEmailAddress?.emailAddress || "",
-              role,
-              department: (clerkUser.publicMetadata?.department as string) || undefined,
+              role: clerkRole,
+              department: clerkDepartment,
             });
           }
         } else {
@@ -107,13 +117,24 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         const { user: apiUser } = await apiFetch<{ user: User }>("/api/auth/me");
         setUser(apiUser);
       } catch {
-        // Create basic user from token
-        setUser({
-          id: data.userId || 'unknown',
-          email,
-          name: 'Teacher',
-          role: 'teacher' as UserRole
-        });
+        // Use role from login response if available, otherwise try to get from Clerk
+        const roleFromLogin = data.user?.role;
+        if (roleFromLogin) {
+          setUser({
+            id: data.user?.id || data.userId || 'unknown',
+            email,
+            name: data.user?.name || email.split('@')[0],
+            role: roleFromLogin as UserRole
+          });
+        } else {
+          // Default to student if no role found
+          setUser({
+            id: data.user?.id || data.userId || 'unknown',
+            email,
+            name: data.user?.name || email.split('@')[0],
+            role: 'student' as UserRole
+          });
+        }
       }
       
       return { error: null };

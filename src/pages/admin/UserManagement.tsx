@@ -7,9 +7,8 @@ import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Plus, Search, Pencil, Trash2, Upload, Download, Loader2, RefreshCw, Key } from "lucide-react";
-import { supabase, supabaseAdmin } from "@/lib/supabase";
 import { useToast } from "@/hooks/use-toast";
-import type { User } from "@/types";
+import { getUsers, createUser, updateUser, deleteUser, resetUserPassword, type User, type CreateUserData, type UpdateUserData } from "@/services/userService";
 
 const UserManagement = () => {
   const [search, setSearch] = useState("");
@@ -47,45 +46,13 @@ const UserManagement = () => {
   useEffect(() => {
     const loadUsers = async () => {
       try {
-        // First try a simple query to see what's available
-        const { data: profiles, error } = await supabase
-          .from("profiles")
-          .select(`
-            id,
-            name,
-            email,
-            department,
-            created_at
-          `)
-          .order("created_at", { ascending: false });
-
-        if (error) {
-          console.error('Error loading profiles:', error);
-          throw error;
+        const result = await getUsers();
+        
+        if (!result.success) {
+          throw new Error(result.error || "Failed to load users");
         }
 
-        console.log('Profiles loaded:', profiles?.length || 0);
-
-        // Then get roles separately
-        const { data: roles } = await supabase
-          .from("user_roles")
-          .select("user_id, role");
-
-        const roleMap = roles?.reduce((acc, role) => {
-          acc[role.user_id] = role.role;
-          return acc;
-        }, {} as Record<string, string>) || {};
-
-        const allUsers = profiles?.map((profile) => ({
-          id: profile.id,
-          name: profile.name || 'Unknown',
-          email: profile.email,
-          role: (roleMap[profile.id] || "student") as 'admin' | 'teacher' | 'student',
-          department: profile.department || 'Not specified',
-          created_at: profile.created_at,
-        })) || [];
-
-        setUsers(allUsers);
+        setUsers(result.users || []);
       } catch (error) {
         console.error('Error loading users:', error);
         toast({
@@ -189,90 +156,30 @@ const UserManagement = () => {
         return;
       }
 
-      // Import users one by one
+      // Import users one by one using the service
       const results = {
         success: 0,
         failed: 0,
         errors: [] as Array<{ row: number; email: string; error: string }>
       };
 
-      // Check if supabaseAdmin is available
-      if (!supabaseAdmin) {
-        throw new Error('Service role client not available. Please check configuration.');
-      }
-
       for (let i = 0; i < csvData.length; i++) {
         const row = csvData[i];
         try {
-          // Generate a random password
-          const tempPassword = Math.random().toString(36).slice(-8) + "A1!";
-
-          // Create auth user using service role
-          const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
+          const userData: CreateUserData = {
+            name: row.name,
             email: row.email,
-            password: tempPassword,
-            email_confirm: true,
-          });
+            role: row.role.toLowerCase() as 'admin' | 'teacher' | 'student',
+            department: row.department,
+            roll_number: row.roll_number,
+            semester: row.semester,
+            employee_id: row.employee_id
+          };
 
-          if (authError) {
-            throw new Error(`Auth creation failed: ${authError.message}`);
-          }
-
-          if (!authData.user) {
-            throw new Error('Failed to create auth user');
-          }
-
-          // Create profile
-          const { error: profileError } = await supabase
-            .from("profiles")
-            .insert({
-              id: authData.user.id,
-              name: row.name,
-              email: row.email,
-              department: row.department || null,
-            });
-
-          if (profileError) {
-            throw new Error(`Profile creation failed: ${profileError.message}`);
-          }
-
-          // Create role
-          const { error: roleError } = await supabase
-            .from("user_roles")
-            .insert({
-              user_id: authData.user.id,
-              role: row.role.toLowerCase(),
-            });
-
-          if (roleError) {
-            throw new Error(`Role assignment failed: ${roleError.message}`);
-          }
-
-          // Create role-specific records
-          if (row.role.toLowerCase() === 'student') {
-            const { error: studentError } = await supabase
-              .from("students")
-              .insert({
-                user_id: authData.user.id,
-                roll_number: row.roll_number,
-                semester: row.semester ? parseInt(row.semester) : null,
-                enrollment_year: new Date().getFullYear(),
-              });
-
-            if (studentError) {
-              throw new Error(`Student record creation failed: ${studentError.message}`);
-            }
-          } else if (row.role.toLowerCase() === 'teacher') {
-            const { error: teacherError } = await supabase
-              .from("teachers")
-              .insert({
-                user_id: authData.user.id,
-                employee_id: row.employee_id,
-              });
-
-            if (teacherError) {
-              throw new Error(`Teacher record creation failed: ${teacherError.message}`);
-            }
+          const result = await createUser(userData);
+          
+          if (!result.success) {
+            throw new Error(result.error || 'Failed to create user');
           }
 
           results.success++;
@@ -366,80 +273,20 @@ const UserManagement = () => {
 
     setCreatingUser(true);
     try {
-      // Check if supabaseAdmin is available
-      if (!supabaseAdmin) {
-        throw new Error('Service role client not available. Please check configuration.');
-      }
-
-      // Generate a random password
-      const tempPassword = Math.random().toString(36).slice(-8) + "A1!";
-
-      // Create auth user using service role
-      const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
+      const userData: CreateUserData = {
+        name: addUserForm.name,
         email: addUserForm.email,
-        password: tempPassword,
-        email_confirm: true,
-      });
+        role: addUserForm.role,
+        department: addUserForm.department,
+        roll_number: addUserForm.rollNumber,
+        semester: addUserForm.semester,
+        employee_id: addUserForm.employeeId
+      };
 
-      if (authError) {
-        throw new Error(`Auth creation failed: ${authError.message}`);
-      }
+      const result = await createUser(userData);
 
-      if (!authData.user) {
-        throw new Error('Failed to create auth user');
-      }
-
-      // Create profile using regular client (respects RLS)
-      const { error: profileError } = await supabase
-        .from("profiles")
-        .insert({
-          id: authData.user.id,
-          name: addUserForm.name,
-          email: addUserForm.email,
-          department: addUserForm.department || null,
-        });
-
-      if (profileError) {
-        throw new Error(`Profile creation failed: ${profileError.message}`);
-      }
-
-      // Create role using regular client
-      const { error: roleError } = await supabase
-        .from("user_roles")
-        .insert({
-          user_id: authData.user.id,
-          role: addUserForm.role.toLowerCase(),
-        });
-
-      if (roleError) {
-        throw new Error(`Role assignment failed: ${roleError.message}`);
-      }
-
-      // Create role-specific records using regular client
-      if (addUserForm.role.toLowerCase() === 'student') {
-        const { error: studentError } = await supabase
-          .from("students")
-          .insert({
-            user_id: authData.user.id,
-            roll_number: addUserForm.rollNumber,
-            semester: addUserForm.semester ? parseInt(addUserForm.semester) : null,
-            enrollment_year: new Date().getFullYear(),
-          });
-
-        if (studentError) {
-          throw new Error(`Student record creation failed: ${studentError.message}`);
-        }
-      } else if (addUserForm.role.toLowerCase() === 'teacher') {
-        const { error: teacherError } = await supabase
-          .from("teachers")
-          .insert({
-            user_id: authData.user.id,
-            employee_id: addUserForm.employeeId,
-          });
-
-        if (teacherError) {
-          throw new Error(`Teacher record creation failed: ${teacherError.message}`);
-        }
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to create user');
       }
 
       // Refresh users list
@@ -459,7 +306,7 @@ const UserManagement = () => {
 
       toast({
         title: "User Created",
-        description: `${addUserForm.name} has been created successfully. Temporary password: ${tempPassword}`,
+        description: `${addUserForm.name} has been created successfully. Temporary password: ${result.tempPassword}`,
       });
 
     } catch (error) {
@@ -506,26 +353,10 @@ Admin User,admin@kpt.edu,admin,Administration,,,`;
     try {
       console.log('Deleting user:', user.id, user.name);
 
-      // Check if supabaseAdmin is available
-      if (!supabaseAdmin) {
-        throw new Error('Service role client not available. Please check configuration.');
-      }
+      const result = await deleteUser(user.id);
 
-      // Delete from profiles first (will cascade to other tables)
-      const { error: profileError } = await supabase
-        .from("profiles")
-        .delete()
-        .eq("id", user.id);
-
-      if (profileError) {
-        throw new Error(`Profile deletion failed: ${profileError.message}`);
-      }
-
-      // Delete from auth using service role
-      const { error: authError } = await supabaseAdmin.auth.admin.deleteUser(user.id);
-
-      if (authError) {
-        console.warn('Auth user deletion failed (may have been already deleted):', authError.message);
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to delete user');
       }
 
       // Refresh users list
@@ -561,29 +392,17 @@ Admin User,admin@kpt.edu,admin,Administration,,,`;
     if (!editingUser) return;
 
     try {
-      // Update profile
-      const { error: profileError } = await supabase
-        .from("profiles")
-        .update({
-          name: editForm.name,
-          department: editForm.department
-        })
-        .eq("id", editingUser.id);
+      const userData: UpdateUserData = {
+        name: editForm.name,
+        email: editForm.email,
+        role: editForm.role,
+        department: editForm.department
+      };
 
-      if (profileError) {
-        throw profileError;
-      }
+      const result = await updateUser(editingUser.id, userData);
 
-      // Update role if changed
-      if (editForm.role !== editingUser.role) {
-        const { error: roleError } = await supabase
-          .from("user_roles")
-          .update({ role: editForm.role })
-          .eq("user_id", editingUser.id);
-
-        if (roleError) {
-          throw roleError;
-        }
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to update user');
       }
 
       // Refresh users list
@@ -613,25 +432,15 @@ Admin User,admin@kpt.edu,admin,Administration,,,`;
     }
 
     try {
-      // Check if supabaseAdmin is available
-      if (!supabaseAdmin) {
-        throw new Error('Service role client not available. Please check configuration.');
-      }
+      const result = await resetUserPassword(user.id);
 
-      const tempPassword = Math.random().toString(36).slice(-8) + "A1!";
-      
-      const { error } = await supabaseAdmin.auth.admin.updateUserById(
-        user.id,
-        { password: tempPassword }
-      );
-
-      if (error) {
-        throw error;
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to reset password');
       }
 
       toast({
         title: "Password Reset",
-        description: `New password for ${user.name}: ${tempPassword}`,
+        description: `New password for ${user.name}: ${result.tempPassword}`,
       });
     } catch (error) {
       console.error('Error resetting password:', error);
@@ -647,43 +456,13 @@ Admin User,admin@kpt.edu,admin,Administration,,,`;
   const refreshUsers = async () => {
     setLoading(true);
     try {
-      // Get profiles first
-      const { data: profiles, error } = await supabase
-        .from("profiles")
-        .select(`
-          id,
-          name,
-          email,
-          department,
-          created_at
-        `)
-        .order("created_at", { ascending: false });
-
-      if (error) {
-        console.error('Error refreshing profiles:', error);
-        throw error;
+      const result = await getUsers();
+      
+      if (!result.success) {
+        throw new Error(result.error || "Failed to refresh users");
       }
 
-      // Get roles separately
-      const { data: roles } = await supabase
-        .from("user_roles")
-        .select("user_id, role");
-
-      const roleMap = roles?.reduce((acc, role) => {
-        acc[role.user_id] = role.role;
-        return acc;
-      }, {} as Record<string, string>) || {};
-
-      const allUsers = profiles?.map((profile) => ({
-        id: profile.id,
-        name: profile.name || 'Unknown',
-        email: profile.email,
-        role: (roleMap[profile.id] || "student") as 'admin' | 'teacher' | 'student',
-        department: profile.department || 'Not specified',
-        created_at: profile.created_at,
-      })) || [];
-
-      setUsers(allUsers);
+      setUsers(result.users || []);
     } catch (error) {
       console.error('Error refreshing users:', error);
       toast({

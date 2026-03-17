@@ -1,4 +1,4 @@
-import { supabase } from "@/lib/supabase";
+import { apiFetch } from "@/lib/apiClient";
 
 export interface AnalyticsData {
   avgAttendance: number;
@@ -37,84 +37,12 @@ interface StudentRecord {
  */
 export async function fetchAnalyticsData(): Promise<{ success: boolean; data?: AnalyticsData; message?: string }> {
   try {
-    // Get current user to verify admin role
-    const {
-      data: { user },
-      error: userError,
-    } = await supabase.auth.getUser();
-
-    if (userError || !user) {
-      return { success: false, message: "Not authenticated" };
-    }
-
-    // Verify admin role
-    const { data: roleData, error: roleError } = await supabase
-      .from("user_roles")
-      .select("role")
-      .eq("user_id", user.id)
-      .single();
-
-    if (roleError || roleData?.role !== "admin") {
-      return { success: false, message: "Access denied. Admin role required." };
-    }
-
-    // Fetch all necessary data in parallel
-    const [
-      attendanceResult,
-      marksResult,
-      subjectsResult,
-      enrollmentsResult,
-      studentsResult,
-      profilesResult
-    ] = await Promise.all([
-      // Attendance data
-      supabase
-        .from("attendance")
-        .select("status, attendance_date"),
-      
-      // Marks data for pass rate
-      supabase
-        .from("marks")
-        .select("marks_obtained, total_marks, student_id"),
-      
-      // Active subjects
-      supabase
-        .from("subjects")
-        .select("id"),
-      
-      // Total enrollments
-      supabase
-        .from("enrollments")
-        .select("id, status")
-        .eq("status", "enrolled"),
-      
-      // Students data
-      supabase
-        .from("students")
-        .select("id, department"),
-      
-      // Profiles for department info
-      supabase
-        .from("profiles")
-        .select("department")
-        .eq("department", "not is null")
-    ]);
-
-    // Calculate analytics
-    const analytics: AnalyticsData = {
-      avgAttendance: calculateAverageAttendance(attendanceResult.data as AttendanceRecord[] || []),
-      passRate: calculatePassRate(marksResult.data as MarksRecord[] || []),
-      activeCourses: subjectsResult.data?.length || 0,
-      totalEnrollment: enrollmentsResult.data?.length || 0,
-      attendanceTrends: calculateAttendanceTrends(attendanceResult.data as AttendanceRecord[] || []),
-      departmentPerformance: calculateDepartmentPerformance(
-        studentsResult.data as StudentRecord[] || [],
-        marksResult.data as MarksRecord[] || []
-      )
+    const result = await apiFetch<AnalyticsData>("/api/admin/analytics");
+    
+    return { 
+      success: true, 
+      data: result
     };
-
-    return { success: true, data: analytics };
-
   } catch (error) {
     console.error("Error fetching analytics data:", error);
     return {

@@ -824,12 +824,13 @@ app.get('/api/teacher/dashboard', verifyJWT, async (req, res) => {
 // Student dashboard
 app.get('/api/student/dashboard', verifyJWT, async (req, res) => {
   try {
-    // Use role from JWT token (which comes from Clerk metadata)
     const userRole = req.user.role;
+    console.log(`[StudentDashboard] userId=${req.user.userId}, role=${userRole}, clerkSub=${req.user.clerkSub}`);
     
     // If role in token is not student, deny access
     if (userRole && userRole !== 'student') {
-      return res.status(403).json({ error: 'Access denied. Student role required.' });
+      console.log(`[StudentDashboard] Access denied: role is '${userRole}', expected 'student'. Check Clerk public_metadata and MySQL user_roles table.`);
+      return res.status(403).json({ error: `Access denied. Your role is '${userRole}' but student role is required. Check your Clerk public_metadata.role setting.` });
     }
 
     // Get student record

@@ -24,7 +24,7 @@ const TeacherAnnouncements = () => {
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [selectedSubject, setSelectedSubject] = useState("all");
-  const [targetRole, setTargetRole] = useState("student");
+  const [targetRole, setTargetRole] = useState("students");
 
   const loadData = async () => {
     setLoading(true);
@@ -121,8 +121,10 @@ const TeacherAnnouncements = () => {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="student">Students</SelectItem>
                   <SelectItem value="all">Everyone</SelectItem>
+                  <SelectItem value="students">Students</SelectItem>
+                  <SelectItem value="teachers">Teachers</SelectItem>
+                  <SelectItem value="admin">Admin</SelectItem>
                 </SelectContent>
               </Select>
               <Button className="bg-accent text-accent-foreground hover:bg-accent/90" onClick={handlePost} disabled={posting}>

@@ -275,19 +275,31 @@ app.post('/api/auth/login', async (req, res) => {
         [userId, email, 'mock-password-hash']
       );
       
+      // Determine role based on email
+      let userRole = 'teacher'; // default
+      if (email === 'shettyrishab10@gmail.com') {
+        userRole = 'admin';
+      }
+      
       // Create user role
       await pool.execute(
         'INSERT INTO user_roles (id, user_id, role) VALUES (?, ?, ?)',
-        [uuidv4(), userId, 'teacher']
+        [uuidv4(), userId, userRole]
       );
       
-      // Create teacher
-      await pool.execute(
-        'INSERT INTO teachers (id, user_id, employee_id) VALUES (?, ?, ?)',
-        [uuidv4(), userId, 'EMP' + Math.floor(Math.random() * 10000)]
-      );
-      
-      user = { id: userId, role: 'teacher' };
+      // Create corresponding record based on role
+      if (userRole === 'admin') {
+        // Admin users don't need teacher records
+        user = { id: userId, role: 'admin' };
+      } else {
+        // Create teacher
+        await pool.execute(
+          'INSERT INTO teachers (id, user_id, employee_id) VALUES (?, ?, ?)',
+          [uuidv4(), userId, 'EMP' + Math.floor(Math.random() * 10000)]
+        );
+        
+        user = { id: userId, role: 'teacher' };
+      }
     } else {
       user = await getUserById(userRows[0].id);
     }
@@ -756,8 +768,28 @@ app.post('/api/teacher/announcements', verifyJWT, async (req, res) => {
   try {
     const { title, content, target_audience } = req.body;
 
+    console.log('🔍 Creating announcement:', {
+      title: title?.substring(0, 50),
+      contentLength: content?.length,
+      target_audience,
+      userId: req.user.userId
+    });
+
     if (!title || !content) {
       return res.status(400).json({ error: 'Title and content are required' });
+    }
+
+    // Validate target_audience
+    const validAudiences = ['all', 'students', 'teachers', 'admin'];
+    const finalAudience = target_audience || 'all';
+    
+    if (!validAudiences.includes(finalAudience)) {
+      console.log('❌ Invalid target_audience:', finalAudience, 'Valid options:', validAudiences);
+      return res.status(400).json({ 
+        error: 'Invalid target audience', 
+        validOptions: validAudiences,
+        received: finalAudience
+      });
     }
 
     const [teacherRows] = await pool.execute(
@@ -772,10 +804,17 @@ app.post('/api/teacher/announcements', verifyJWT, async (req, res) => {
     const teacherId = teacherRows[0].id;
     const announcementId = uuidv4();
 
+    console.log('✅ Validated announcement data:', {
+      announcementId,
+      teacherId,
+      finalAudience
+    });
+
+    // Use user_id as author_id (foreign key constraint)
     await pool.execute(`
       INSERT INTO announcements (id, title, content, author_id, target_audience, published_at)
       VALUES (?, ?, ?, ?, ?, NOW())
-    `, [announcementId, title, content, teacherId, target_audience || 'all']);
+    `, [announcementId, title, content, req.user.userId, finalAudience]);
 
     res.json({ success: true, id: announcementId });
   } catch (error) {
@@ -844,8 +883,8 @@ app.get('/api/teacher/subjects/:id/marks', verifyJWT, async (req, res) => {
     }
 
     let query = `
-      SELECT m.id, m.student_id, m.subject_id, m.exam_type as assessment, 
-             m.marks_obtained AS obtained_marks, m.total_marks AS max_marks, m.created_at,
+      SELECT m.id, m.student_id, m.subject_id, m.assessment_name as assessment, 
+             m.marks_obtained AS obtained_marks, m.total_marks AS max_marks, m.exam_date,
              s.roll_number, p.name as student_name, p.email
       FROM marks m
       JOIN students s ON m.student_id = s.id
@@ -855,8 +894,8 @@ app.get('/api/teacher/subjects/:id/marks', verifyJWT, async (req, res) => {
     const params = [subjectId];
 
     if (assessment) {
-      query += ' AND m.exam_type = ?';
-      params.push(mapAssessmentToExamType(assessment));
+      query += ' AND m.assessment_name = ?';
+      params.push(assessment);
     }
 
     query += ' ORDER BY s.roll_number';
@@ -925,35 +964,30 @@ app.post('/api/teacher/marks', verifyJWT, async (req, res) => {
     const results = [];
     for (const mark of marksData) {
       const markId = uuidv4();
-
+      
       try {
-        const examType = mark.examType || mapAssessmentToExamType(mark.assessment);
-        const totalMarks = Number(mark.maxMarks);
-        const obtainedMarks = Number(mark.obtainedMarks);
-
-        if (!Number.isFinite(totalMarks) || totalMarks <= 0) {
-          throw new Error('maxMarks must be greater than 0');
-        }
-
-        if (!Number.isFinite(obtainedMarks) || obtainedMarks < 0 || obtainedMarks > totalMarks) {
-          throw new Error('obtainedMarks must be between 0 and maxMarks');
-        }
-
-        const percentage = Number(((obtainedMarks / totalMarks) * 100).toFixed(2));
-
-        await pool.execute(
-          `
-          INSERT INTO marks (id, student_id, subject_id, exam_type, marks_obtained, total_marks, percentage)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-          ON DUPLICATE KEY UPDATE
-            marks_obtained = VALUES(marks_obtained),
-            total_marks = VALUES(total_marks),
-            percentage = VALUES(percentage),
-            updated_at = CURRENT_TIMESTAMP
-          `,
-          [markId, mark.studentId, mark.subjectId, examType, obtainedMarks, totalMarks, percentage]
+        // First check if mark already exists
+        const [existingMarks] = await pool.execute(
+          'SELECT id FROM marks WHERE student_id = ? AND subject_id = ? AND assessment_name = ?',
+          [mark.studentId, mark.subjectId, mark.assessment]
         );
 
+        const assessmentType = mapAssessmentToExamType(mark.assessment);
+
+        if (existingMarks.length > 0) {
+          // Update existing mark
+          await pool.execute(
+            'UPDATE marks SET marks_obtained = ?, total_marks = ?, exam_date = NOW() WHERE student_id = ? AND subject_id = ? AND assessment_name = ?',
+            [mark.obtainedMarks, mark.maxMarks, mark.studentId, mark.subjectId, mark.assessment]
+          );
+        } else {
+          // Insert new mark
+          await pool.execute(`
+            INSERT INTO marks (id, student_id, subject_id, assessment_type, assessment_name, marks_obtained, total_marks, exam_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, NOW())
+          `, [markId, mark.studentId, mark.subjectId, assessmentType, mark.assessment, mark.obtainedMarks, mark.maxMarks]);
+        }
+        
         results.push({ success: true, studentId: mark.studentId });
       } catch (error) {
         console.error('Error saving mark for student', mark.studentId, error);
@@ -977,6 +1011,337 @@ app.post('/api/teacher/marks', verifyJWT, async (req, res) => {
   } catch (error) {
     console.error('Save marks error:', error);
     res.status(500).json({ error: 'Failed to save marks' });
+  }
+});
+
+// Teacher attendance endpoints
+app.post('/api/teacher/attendance', verifyJWT, async (req, res) => {
+  try {
+    const { attendance: attendanceData } = req.body;
+
+    console.log('🔍 Attendance request received:', {
+      userId: req.user.userId,
+      attendanceData: attendanceData
+    });
+
+    if (!Array.isArray(attendanceData) || attendanceData.length === 0) {
+      return res.status(400).json({ error: 'Attendance data is required' });
+    }
+
+    const [teacherRows] = await pool.execute(
+      'SELECT id FROM teachers WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (teacherRows.length === 0) {
+      return res.status(404).json({ error: 'Teacher not found' });
+    }
+
+    const teacherId = teacherRows[0].id;
+    console.log('🔍 Teacher ID:', teacherId);
+
+    // Verify all subjects belong to teacher
+    const subjectIds = [...new Set(attendanceData.map(a => a.subjectId))];
+    console.log('🔍 Subject IDs to verify:', subjectIds);
+    
+    // Use individual queries instead of IN clause for better debugging
+    const subjectQueries = subjectIds.map(subjectId => 
+      pool.execute('SELECT id FROM subjects WHERE id = ? AND teacher_id = ?', [subjectId, teacherId])
+    );
+    
+    const subjectResults = await Promise.all(subjectQueries);
+    const foundSubjects = subjectResults.flatMap(([rows]) => rows).map(row => row.id);
+    
+    console.log('🔍 Found subjects:', foundSubjects);
+    console.log('🔍 Expected:', subjectIds, 'Found:', foundSubjects);
+
+    if (foundSubjects.length !== subjectIds.length) {
+      return res.status(404).json({ error: 'One or more subjects not found or access denied' });
+    }
+
+    const results = [];
+    for (const attendance of attendanceData) {
+      const attendanceId = uuidv4();
+      
+      try {
+        // Check if attendance already exists
+        const [existingAttendance] = await pool.execute(
+          'SELECT id FROM attendance WHERE student_id = ? AND subject_id = ? AND attendance_date = ?',
+          [attendance.studentId, attendance.subjectId, attendance.date]
+        );
+
+        if (existingAttendance.length > 0) {
+          // Update existing attendance
+          await pool.execute(
+            'UPDATE attendance SET status = ? WHERE student_id = ? AND subject_id = ? AND attendance_date = ?',
+            [attendance.status, attendance.studentId, attendance.subjectId, attendance.date]
+          );
+        } else {
+          // Insert new attendance
+          await pool.execute(`
+            INSERT INTO attendance (id, student_id, subject_id, attendance_date, status)
+            VALUES (?, ?, ?, ?, ?)
+          `, [attendanceId, attendance.studentId, attendance.subjectId, attendance.date, attendance.status]);
+        }
+        
+        results.push({ success: true, studentId: attendance.studentId });
+      } catch (error) {
+        console.error('Error saving attendance for student', attendance.studentId, error);
+        results.push({
+          success: false,
+          studentId: attendance.studentId,
+          error: error instanceof Error ? error.message : 'Failed to save attendance',
+        });
+      }
+    }
+
+    res.json({ results });
+  } catch (error) {
+    console.error('Save attendance error:', error);
+    res.status(500).json({ error: 'Failed to save attendance' });
+  }
+});
+
+app.get('/api/teacher/subjects/:id/attendance', verifyJWT, async (req, res) => {
+  try {
+    const { id: subjectId } = req.params;
+    const { date } = req.query;
+
+    const [teacherRows] = await pool.execute(
+      'SELECT id FROM teachers WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (teacherRows.length === 0) {
+      return res.status(404).json({ error: 'Teacher not found' });
+    }
+
+    const teacherId = teacherRows[0].id;
+
+    // Verify subject belongs to teacher
+    const [subjectRows] = await pool.execute(
+      'SELECT id FROM subjects WHERE id = ? AND teacher_id = ? LIMIT 1',
+      [subjectId, teacherId]
+    );
+
+    if (subjectRows.length === 0) {
+      return res.status(404).json({ error: 'Subject not found or access denied' });
+    }
+
+    let query = `
+      SELECT a.id, a.student_id, a.subject_id, a.attendance_date, a.status,
+             s.roll_number, p.name as student_name, p.email
+      FROM attendance a
+      JOIN students s ON a.student_id = s.id
+      JOIN profiles p ON s.user_id = p.id
+      WHERE a.subject_id = ?
+    `;
+    const params = [subjectId];
+
+    if (date) {
+      query += ' AND a.attendance_date = ?';
+      params.push(date);
+    }
+
+    query += ' ORDER BY a.attendance_date DESC, s.roll_number';
+
+    const [attendance] = await pool.execute(query, params);
+    res.json({ attendance: attendance || [] });
+  } catch (error) {
+    console.error('Get attendance error:', error);
+    res.status(500).json({ error: 'Failed to fetch attendance' });
+  }
+});
+
+app.get('/api/teacher/subjects/:id/attendance/history', verifyJWT, async (req, res) => {
+  try {
+    const { id: subjectId } = req.params;
+
+    const [teacherRows] = await pool.execute(
+      'SELECT id FROM teachers WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (teacherRows.length === 0) {
+      return res.status(404).json({ error: 'Teacher not found' });
+    }
+
+    const teacherId = teacherRows[0].id;
+
+    // Verify subject belongs to teacher
+    const [subjectRows] = await pool.execute(
+      'SELECT id FROM subjects WHERE id = ? AND teacher_id = ? LIMIT 1',
+      [subjectId, teacherId]
+    );
+
+    if (subjectRows.length === 0) {
+      return res.status(404).json({ error: 'Subject not found or access denied' });
+    }
+
+    const [attendance] = await pool.execute(`
+      SELECT a.id, a.student_id, a.subject_id, a.attendance_date, a.status,
+             s.roll_number, p.name as student_name, p.email
+      FROM attendance a
+      JOIN students s ON a.student_id = s.id
+      JOIN profiles p ON s.user_id = p.id
+      WHERE a.subject_id = ?
+      ORDER BY a.attendance_date DESC, s.roll_number
+    `, [subjectId]);
+
+    res.json({ attendance: attendance || [] });
+  } catch (error) {
+    console.error('Get attendance history error:', error);
+    res.status(500).json({ error: 'Failed to fetch attendance history' });
+  }
+});
+
+app.get('/api/teacher/subjects/:id/attendance/range', verifyJWT, async (req, res) => {
+  try {
+    const { id: subjectId } = req.params;
+    const { from: fromDate, to: toDate } = req.query;
+
+    const [teacherRows] = await pool.execute(
+      'SELECT id FROM teachers WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (teacherRows.length === 0) {
+      return res.status(404).json({ error: 'Teacher not found' });
+    }
+
+    const teacherId = teacherRows[0].id;
+
+    // Verify subject belongs to teacher
+    const [subjectRows] = await pool.execute(
+      'SELECT id FROM subjects WHERE id = ? AND teacher_id = ? LIMIT 1',
+      [subjectId, teacherId]
+    );
+
+    if (subjectRows.length === 0) {
+      return res.status(404).json({ error: 'Subject not found or access denied' });
+    }
+
+    if (!fromDate || !toDate) {
+      return res.status(400).json({ error: 'From date and to date are required' });
+    }
+
+    const [attendance] = await pool.execute(`
+      SELECT a.id, a.student_id, a.subject_id, a.attendance_date, a.status,
+             s.roll_number, p.name as student_name, p.email
+      FROM attendance a
+      JOIN students s ON a.student_id = s.id
+      JOIN profiles p ON s.user_id = p.id
+      WHERE a.subject_id = ? AND a.attendance_date BETWEEN ? AND ?
+      ORDER BY a.attendance_date ASC, s.roll_number
+    `, [subjectId, fromDate, toDate]);
+
+    res.json({ attendance: attendance || [] });
+  } catch (error) {
+    console.error('Get attendance range error:', error);
+    res.status(500).json({ error: 'Failed to fetch attendance range' });
+  }
+});
+
+// Events endpoints
+app.get('/api/events', async (req, res) => {
+  try {
+    const [events] = await pool.execute(`
+      SELECT id, title, description, event_date, venue, 
+             organizer_id, target_audience, created_at, updated_at
+      FROM events
+      ORDER BY event_date ASC
+    `);
+    res.json({ events: events || [] });
+  } catch (error) {
+    console.error('Get events error:', error);
+    res.status(500).json({ error: 'Failed to fetch events' });
+  }
+});
+
+app.post('/api/events', verifyJWT, async (req, res) => {
+  try {
+    const { title, description, event_type, event_date, venue, capacity, status } = req.body;
+
+    if (!title || !event_date) {
+      return res.status(400).json({ error: 'Title and date are required' });
+    }
+
+    // Validate title length
+    if (title && title.length > 255) {
+      return res.status(400).json({ error: 'Title must be 255 characters or less' });
+    }
+
+    // Convert ISO date to DATE format if needed
+    let formattedDate = event_date;
+    if (event_date && event_date.includes('T')) {
+      // Extract date part from ISO string
+      formattedDate = event_date.split('T')[0];
+    }
+
+    const eventId = uuidv4();
+    const organizerId = req.user.userId;
+
+    console.log('🔍 Creating event:', {
+      eventId,
+      title: title.substring(0, 50) + (title.length > 50 ? '...' : ''),
+      titleLength: title.length,
+      originalDate: event_date,
+      formattedDate,
+      venue,
+      organizerId
+    });
+
+    await pool.execute(`
+      INSERT INTO events (id, title, description, event_date, venue, organizer_id, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, NOW())
+    `, [eventId, title, description || null, formattedDate, venue || null, organizerId]);
+
+    res.json({ success: true, id: eventId });
+  } catch (error) {
+    console.error('Create event error:', error);
+    res.status(500).json({ error: 'Failed to create event' });
+  }
+});
+
+app.put('/api/events/:id', verifyJWT, async (req, res) => {
+  try {
+    const { id: eventId } = req.params;
+    const { title, description, event_type, event_date, venue, capacity, status } = req.body;
+
+    if (!title || !event_date) {
+      return res.status(400).json({ error: 'Title and date are required' });
+    }
+
+    // Convert ISO date to DATE format if needed
+    let formattedDate = event_date;
+    if (event_date && event_date.includes('T')) {
+      // Extract date part from ISO string
+      formattedDate = event_date.split('T')[0];
+    }
+
+    await pool.execute(`
+      UPDATE events 
+      SET title = ?, description = ?, event_date = ?, venue = ?, updated_at = NOW()
+      WHERE id = ?
+    `, [title, description || null, formattedDate, venue || null, eventId]);
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Update event error:', error);
+    res.status(500).json({ error: 'Failed to update event' });
+  }
+});
+
+app.delete('/api/events/:id', verifyJWT, async (req, res) => {
+  try {
+    const { id: eventId } = req.params;
+
+    await pool.execute('DELETE FROM events WHERE id = ?', [eventId]);
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Delete event error:', error);
+    res.status(500).json({ error: 'Failed to delete event' });
   }
 });
 

@@ -1,4 +1,4 @@
-import { supabase } from "@/lib/supabase";
+import { apiFetch } from "@/lib/apiClient";
 
 export type EventType = "academic" | "workshop" | "sports" | "cultural" | "other";
 export type EventStatus = "upcoming" | "ongoing" | "completed" | "cancelled";
@@ -9,7 +9,7 @@ export interface EventRow {
   description: string | null;
   event_type: EventType | null;
   event_date: string;
-  location: string | null;
+  venue: string | null;
   organizer_id: string | null;
   capacity: number | null;
   enrolled_count: number | null;
@@ -23,7 +23,7 @@ export interface EventInput {
   description?: string | null;
   event_type: EventType;
   event_date: string; // ISO string
-  location?: string | null;
+  venue?: string | null;
   capacity?: number | null;
   status: EventStatus;
 }
@@ -39,9 +39,8 @@ function extractErrorMessage(error: unknown, fallback: string): string {
 
 export async function getAllEvents() {
   try {
-    const { data, error } = await supabase.from("events").select("*").order("event_date", { ascending: true });
-    if (error) throw error;
-    return { success: true as const, data: (data || []) as EventRow[] };
+    const response = await apiFetch("/api/events") as { events: EventRow[] };
+    return { success: true as const, data: response.events || [] };
   } catch (error) {
     return { success: false as const, data: [] as EventRow[], error: extractErrorMessage(error, "Failed to load events") };
   }
@@ -49,25 +48,10 @@ export async function getAllEvents() {
 
 export async function createEvent(input: EventInput) {
   try {
-    const {
-      data: { user },
-      error: userError,
-    } = await supabase.auth.getUser();
-    if (userError) throw userError;
-    if (!user) throw new Error("Not authenticated");
-
-    const { error } = await supabase.from("events").insert({
-      title: input.title,
-      description: input.description ?? null,
-      event_type: input.event_type,
-      event_date: input.event_date,
-      location: input.location ?? null,
-      capacity: input.capacity ?? null,
-      status: input.status,
-      organizer_id: user.id,
+    const response = await apiFetch("/api/events", {
+      method: "POST",
+      body: JSON.stringify(input),
     });
-
-    if (error) throw error;
     return { success: true as const };
   } catch (error) {
     return { success: false as const, error: extractErrorMessage(error, "Failed to create event") };
@@ -76,20 +60,10 @@ export async function createEvent(input: EventInput) {
 
 export async function updateEvent(eventId: string, input: EventInput) {
   try {
-    const { error } = await supabase
-      .from("events")
-      .update({
-        title: input.title,
-        description: input.description ?? null,
-        event_type: input.event_type,
-        event_date: input.event_date,
-        location: input.location ?? null,
-        capacity: input.capacity ?? null,
-        status: input.status,
-      })
-      .eq("id", eventId);
-
-    if (error) throw error;
+    const response = await apiFetch(`/api/events/${eventId}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
     return { success: true as const };
   } catch (error) {
     return { success: false as const, error: extractErrorMessage(error, "Failed to update event") };
@@ -98,8 +72,9 @@ export async function updateEvent(eventId: string, input: EventInput) {
 
 export async function deleteEvent(eventId: string) {
   try {
-    const { error } = await supabase.from("events").delete().eq("id", eventId);
-    if (error) throw error;
+    const response = await apiFetch(`/api/events/${eventId}`, {
+      method: "DELETE",
+    });
     return { success: true as const };
   } catch (error) {
     return { success: false as const, error: extractErrorMessage(error, "Failed to delete event") };

@@ -10,6 +10,7 @@ export interface EventRow {
   event_type: EventType | null;
   event_date: string;
   venue: string | null;
+  location: string | null;
   organizer_id: string | null;
   capacity: number | null;
   enrolled_count: number | null;

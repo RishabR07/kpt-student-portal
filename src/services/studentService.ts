@@ -352,5 +352,10 @@ export const fetchStudentAnnouncements = async (user: User): Promise<Announcemen
     throw error;
   }
 
-  return data || [];
+  return (data || []).map((announcement) => ({
+    id: announcement.id,
+    title: announcement.title,
+    content: announcement.content,
+    createdAt: announcement.created_at,
+  }));
 };

@@ -98,10 +98,21 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const login = async (email: string, password: string) => {
     try {
+      // Get current user from Clerk to include metadata
+      const currentClerkUser = clerkUser;
+      const clerkMetadata = {
+        role: currentClerkUser?.publicMetadata?.role || 'student',
+        name: currentClerkUser?.fullName || currentClerkUser?.firstName || email.split('@')[0]
+      };
+
       const response = await fetch(`${API_BASE_URL}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
+        body: JSON.stringify({ 
+          email, 
+          password,
+          clerkMetadata 
+        })
       });
       
       if (!response.ok) {

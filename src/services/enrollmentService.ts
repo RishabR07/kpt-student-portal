@@ -558,6 +558,26 @@ export async function enrollStudent(
   subjectId: string,
   status: "enrolled" | "dropped" | "completed" = "enrolled"
 ): Promise<{ success: boolean; error?: string }> {
+  // Use API mode if configured
+  if (isApiMode) {
+    try {
+      const response = await apiFetch<{ success: boolean; message?: string; error?: string }>(
+        `/api/teacher/subjects/${subjectId}/enroll-student`,
+        {
+          method: "POST",
+          body: JSON.stringify({ studentEmail, status }),
+        }
+      );
+      if (response.success) {
+        return { success: true };
+      }
+      return { success: false, error: response.error || "Failed to enroll student" };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : "Failed to enroll student" };
+    }
+  }
+
+  // Fallback to Supabase
   try {
     const normalizedEmail = studentEmail.trim().toLowerCase();
 
@@ -661,6 +681,26 @@ export async function createAndEnrollSingleStudent(
   },
   subjectId: string
 ): Promise<{ success: boolean; error?: string }> {
+  // Use API mode if configured
+  if (isApiMode) {
+    try {
+      const response = await apiFetch<{ success: boolean; message?: string; error?: string }>(
+        `/api/teacher/subjects/${subjectId}/create-and-enroll`,
+        {
+          method: "POST",
+          body: JSON.stringify(student),
+        }
+      );
+      if (response.success) {
+        return { success: true };
+      }
+      return { success: false, error: response.error || "Failed to create and enroll student" };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : "Failed to create and enroll student" };
+    }
+  }
+
+  // Fallback to Supabase
   const createViaAdminClient = async (): Promise<{ success: boolean; error?: string }> => {
     if (!supabaseAdmin) {
       return { success: false, error: "Admin client not available" };
@@ -895,11 +935,29 @@ export async function createAndEnrollSingleStudent(
  * Get all students from profiles table for individual enrollment
  * Includes both students with student records and users with student role
  */
-export async function getAvailableStudents(): Promise<{
+export async function getAvailableStudents(subjectId?: string): Promise<{
   success: boolean;
   students: { id: string; name: string; email: string }[];
   error?: string;
 }> {
+  // Use API mode if configured
+  if (isApiMode && subjectId) {
+    try {
+      const response = await apiFetch<{ students: Array<{ id: string; name: string; email: string }> }>(
+        `/api/teacher/subjects/${subjectId}/available-students`,
+        { method: "GET" }
+      );
+      return { success: true, students: response.students || [] };
+    } catch (error) {
+      return {
+        success: false,
+        students: [],
+        error: error instanceof Error ? error.message : "Failed to fetch students",
+      };
+    }
+  }
+
+  // Fallback to Supabase
   try {
     // First, get all users with student role
     const { data: studentUsers, error: roleError } = await supabase

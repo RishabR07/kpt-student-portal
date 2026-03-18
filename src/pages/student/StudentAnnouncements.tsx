@@ -3,74 +3,29 @@ import PageHeader from "@/components/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Loader2, Bell } from "lucide-react";
-import { supabase } from "@/lib/supabase";
+import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
-
-interface Announcement {
-  id: string;
-  title: string;
-  content: string;
-  target_role: string;
-  created_at: string;
-  announced_by?: string;
-  profiles?: {
-    name: string;
-  };
-  subjects?: {
-    name: string;
-    code: string;
-  };
-}
+import { fetchStudentAnnouncements, type Announcement } from "@/services/studentService";
 
 const StudentAnnouncements = () => {
+  const { user } = useAuth();
   const { toast } = useToast();
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const fetchAnnouncements = async () => {
+      if (!user) return;
+      
       try {
         setLoading(true);
-
-        const { data: announcementsData, error: announcementsError } = await supabase
-          .from("announcements")
-          .select("id, title, content, target_role, created_at, announced_by, subject_id, subjects(name, code)")
-          .in("target_role", ["student", "all"])
-          .order("created_at", { ascending: false });
-
-        if (announcementsError) {
-          console.error('Error fetching announcements:', announcementsError);
-          throw announcementsError;
-        }
-
-        const rows = announcementsData || [];
-        const announcedByIds = Array.from(
-          new Set(rows.map((a: { announced_by?: string }) => a.announced_by).filter(Boolean))
-        ) as string[];
-
-        let profileNameMap = new Map<string, string>();
-        if (announcedByIds.length > 0) {
-          const { data: profilesData, error: profilesError } = await supabase
-            .from("profiles")
-            .select("id, name")
-            .in("id", announcedByIds);
-
-          if (!profilesError && profilesData) {
-            profileNameMap = new Map(profilesData.map((p) => [p.id, p.name || "Admin"]));
-          }
-        }
-
-        const hydrated = rows.map((a: any) => ({
-          ...a,
-          profiles: a.announced_by ? { name: profileNameMap.get(a.announced_by) || "Admin" } : undefined,
-        }));
-
-        setAnnouncements(hydrated);
+        const announcementsData = await fetchStudentAnnouncements(user);
+        setAnnouncements(announcementsData);
       } catch (error) {
-        console.error('Error loading announcements:', error);
+        console.error('Error fetching announcements:', error);
         toast({
-          title: "Error Loading Announcements",
-          description: error instanceof Error ? error.message : "Failed to load announcements",
+          title: "Error",
+          description: "Failed to load announcements",
           variant: "destructive",
         });
       } finally {
@@ -79,14 +34,40 @@ const StudentAnnouncements = () => {
     };
 
     fetchAnnouncements();
-  }, [toast]);
+  }, [user]);
+
+  const formatDate = (dateString: string) => {
+    return new Date(dateString).toLocaleDateString("en-US", {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+  };
 
   if (loading) {
     return (
+      <div className="space-y-6">
+        <div className="h-8 bg-muted animate-pulse rounded" />
+        <div className="space-y-4">
+          {[...Array(3)].map((_, i) => (
+            <div key={i} className="h-32 bg-muted animate-pulse rounded" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (announcements.length === 0) {
+    return (
       <div>
-        <PageHeader title="Announcements" description="Stay updated with the latest notices" />
-        <div className="flex justify-center py-12">
-          <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+        <PageHeader
+          title="Announcements"
+          description="Stay updated with the latest notices"
+        />
+        <div className="text-center py-12">
+          <Bell className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
+          <h3 className="text-lg font-semibold mb-2">No announcements posted yet.</h3>
+          <p className="text-muted-foreground">Important updates will appear here</p>
         </div>
       </div>
     );
@@ -94,44 +75,34 @@ const StudentAnnouncements = () => {
 
   return (
     <div>
-      <PageHeader title="Announcements" description="Stay updated with the latest notices" />
+      <PageHeader
+        title="Announcements"
+        description="Stay updated with the latest notices"
+      />
 
-      <div className="space-y-3">
+      <div className="space-y-4">
         {announcements.map((announcement) => (
-          <Card key={announcement.id} className="hover:shadow-md transition-shadow">
-            <CardContent className="pt-5">
-              <div className="flex items-start gap-3">
-                <div className="p-2 rounded-lg bg-accent/10 shrink-0 mt-0.5">
-                  <Bell className="h-4 w-4 text-accent" />
-                </div>
+          <Card key={announcement.id}>
+            <CardContent className="p-6">
+              <div className="flex items-start justify-between">
                 <div className="flex-1">
-                  <div className="flex items-start justify-between">
-                    <h3 className="text-sm font-semibold">{announcement.title}</h3>
-                    <Badge variant="secondary" className="text-[10px] capitalize">
-                      {announcement.target_role}
-                    </Badge>
-                  </div>
-                  <p className="text-sm text-muted-foreground mt-1">{announcement.content}</p>
-                  <div className="flex items-center gap-2 mt-2">
-                    <p className="text-xs text-muted-foreground">
-                      By {announcement.profiles?.name || 'Admin'} · {new Date(announcement.created_at).toLocaleString()}
-                    </p>
-                    {announcement.subjects && (
-                      <Badge variant="outline" className="text-xs">
-                        {announcement.subjects.name}
-                      </Badge>
-                    )}
-                  </div>
+                  <h3 className="text-lg font-semibold mb-2">{announcement.title}</h3>
+                  <p className="text-muted-foreground leading-relaxed">
+                    {announcement.content}
+                  </p>
+                </div>
+                <div className="flex flex-col items-end ml-4">
+                  <Badge variant="outline" className="mb-2">
+                    Announcement
+                  </Badge>
+                  <span className="text-sm text-muted-foreground">
+                    {formatDate(announcement.createdAt)}
+                  </span>
                 </div>
               </div>
             </CardContent>
           </Card>
         ))}
-        {announcements.length === 0 && (
-          <div className="text-center py-8 text-muted-foreground">
-            No announcements posted yet.
-          </div>
-        )}
       </div>
     </div>
   );

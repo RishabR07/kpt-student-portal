@@ -23,6 +23,15 @@ const DashboardLayout = () => {
     return <Navigate to="/login" replace />;
   }
 
+  // Get the current route base path (e.g., "/student", "/teacher", "/admin")
+  const currentPath = location.pathname.split("/")[1] || "/";
+  const userRole = user.role;
+
+  // Redirect to the correct dashboard if user tries to access wrong role's routes
+  if (currentPath !== userRole && currentPath !== "") {
+    return <Navigate to={`/${userRole}`} replace />;
+  }
+
   const initials = user.name
     ? user.name
         .split(" ")

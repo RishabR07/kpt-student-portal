@@ -73,7 +73,7 @@ export function IndividualEnrollDialog({
     setError(null);
     
     try {
-      const result = await getAvailableStudents();
+      const result = await getAvailableStudents(subjectId);
       if (result.success) {
         setStudents(result.students);
         setFilteredStudents(result.students);

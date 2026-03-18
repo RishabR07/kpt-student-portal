@@ -333,3 +333,24 @@ export const fetchStudentAttendanceData = async (user: User): Promise<{
     throw error;
   }
 };
+
+export const fetchStudentAnnouncements = async (user: User): Promise<Announcement[]> => {
+  if (isApiMode) {
+    const response = await apiFetch<{ announcements: Announcement[] }>("/api/student/announcements", { method: "GET" });
+    return response.announcements || [];
+  }
+  
+  // Fallback to Supabase if API mode is not enabled
+  const { data, error } = await supabase
+    .from("announcements")
+    .select("id, title, content, created_at")
+    .in("target_role", ["student", "all"])
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    console.error("Error fetching announcements:", error);
+    throw error;
+  }
+
+  return data || [];
+};

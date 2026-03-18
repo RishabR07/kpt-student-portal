@@ -186,14 +186,15 @@ const StudentMarks = () => {
 
       <div className="space-y-4">
         {Object.entries(subjectGroups).map(([subject, records]) => {
-          const total = records.reduce((s, r) => s + r.obtainedMarks, 0);
-          const max = records.reduce((s, r) => s + r.maxMarks, 0);
+          const total = records.reduce((s, r) => s + (Number(r.obtainedMarks) || 0), 0);
+          const max = records.reduce((s, r) => s + (Number(r.maxMarks) || 0), 0);
+          const overallPercentage = max > 0 ? Math.round((total / max) * 100) : 0;
           return (
             <Card key={subject}>
               <CardHeader className="flex-row items-center justify-between pb-3">
                 <CardTitle className="text-base">{subject}</CardTitle>
                 <span className="text-sm font-bold text-accent">
-                  {total}/{max} ({Math.round((total / max) * 100)}%)
+                  {total.toFixed(2)}/{max.toFixed(2)} ({overallPercentage}%)
                 </span>
               </CardHeader>
               <CardContent>
@@ -210,8 +211,8 @@ const StudentMarks = () => {
                     {records.map((r) => (
                       <TableRow key={r.id}>
                         <TableCell className="font-medium">{r.assessmentType}</TableCell>
-                        <TableCell className="text-right text-muted-foreground">{r.maxMarks}</TableCell>
-                        <TableCell className="text-right font-medium">{r.obtainedMarks}</TableCell>
+                        <TableCell className="text-right text-muted-foreground">{(Number(r.maxMarks) || 0).toFixed(2)}</TableCell>
+                        <TableCell className="text-right font-medium">{(Number(r.obtainedMarks) || 0).toFixed(2)}</TableCell>
                         <TableCell className="text-right">{r.percentage}%</TableCell>
                       </TableRow>
                     ))}

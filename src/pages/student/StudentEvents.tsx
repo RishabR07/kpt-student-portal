@@ -4,25 +4,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
-import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/contexts/AuthContext";
 import { CalendarDays, Loader2, MapPin, Users } from "lucide-react";
+import { getAllEvents, type EventRow } from "@/services/eventService";
 
 type EventType = "academic" | "workshop" | "sports" | "cultural" | "other";
 type EventStatus = "upcoming" | "ongoing" | "completed" | "cancelled";
-
-interface EventRow {
-  id: string;
-  title: string;
-  description: string | null;
-  event_type: EventType | null;
-  event_date: string;
-  location: string | null;
-  organizer_id: string | null;
-  capacity: number | null;
-  enrolled_count: number | null;
-  status: EventStatus;
-}
 
 interface EnrollmentRow {
   event_id: string;
@@ -48,19 +35,11 @@ export default function StudentEvents() {
   const [enrollments, setEnrollments] = useState<EnrollmentRow[]>([]);
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<"all" | EventType>("all");
+  const [error, setError] = useState<string | null>(null);
 
-  const enrollmentByEventId = useMemo(() => {
-    return new Map(enrollments.map((e) => [e.event_id, e]));
-  }, [enrollments]);
-
-  const upcomingEvents = useMemo(() => {
-    const now = Date.now();
-    const filtered = events
-      .filter((e) => e.status !== "cancelled")
-      .filter((e) => new Date(e.event_date).getTime() >= now);
-
-    if (selectedCategory === "all") return filtered;
-    return filtered.filter((e) => (e.event_type || "other") === selectedCategory);
+  const filtered = useMemo(() => {
+    if (selectedCategory === "all") return events;
+    return events.filter((e) => (e.event_type || "other") === selectedCategory);
   }, [events, selectedCategory]);
 
   const loadAll = async () => {
@@ -71,99 +50,54 @@ export default function StudentEvents() {
 
     setLoading(true);
     try {
-      const { data: studentData, error: studentError } = await supabase
-        .from("students")
-        .select("id")
-        .eq("user_id", user.id)
-        .maybeSingle();
+      // Set student ID from user context
+      setStudentId(user.id);
 
-      if (studentError) throw studentError;
-      const sid = (studentData as { id: string } | null)?.id ?? null;
-      setStudentId(sid);
+      // Load events from backend API
+      const { success, data: eventsData, error: eventsError } = await getAllEvents();
+      
+      if (!success) throw new Error(eventsError);
+      setEvents(eventsData || []);
 
-      const { data: eventsData, error: eventsError } = await supabase
-        .from("events")
-        .select("id, title, description, event_type, event_date, location, organizer_id, capacity, enrolled_count, status")
-        .order("event_date", { ascending: true });
-
-      if (eventsError) throw eventsError;
-      setEvents((eventsData || []) as EventRow[]);
-
-      if (sid) {
-        const { data: enrollmentData, error: enrollmentError } = await supabase
-          .from("event_enrollments")
-          .select("event_id, status")
-          .eq("student_id", sid);
-
-        if (enrollmentError) throw enrollmentError;
-        setEnrollments((enrollmentData || []) as EnrollmentRow[]);
-      } else {
-        setEnrollments([]);
-      }
+      setError(null);
     } catch (error) {
-      toast({
-        title: "Error Loading Events",
-        description: extractErrorMessage(error, "Failed to load events"),
-        variant: "destructive",
-      });
+      console.error("Failed to load events:", error);
+      setError(extractErrorMessage(error, "Error Loading Events"));
+      setEvents([]);
     } finally {
       setLoading(false);
     }
   };
 
-  const refreshEvents = async () => {
-    try {
-      const { data: eventsData, error: eventsError } = await supabase
-        .from("events")
-        .select("id, title, description, event_type, event_date, location, organizer_id, capacity, enrolled_count, status")
-        .order("event_date", { ascending: true });
-
-      if (eventsError) throw eventsError;
-      setEvents((eventsData || []) as EventRow[]);
-    } catch (error) {
-      toast({
-        title: "Error Refreshing Events",
-        description: extractErrorMessage(error, "Failed to refresh events"),
-        variant: "destructive",
-      });
-    }
-  };
-
   useEffect(() => {
     loadAll();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id]);
+  }, [user]);
 
   const handleEnroll = async (eventId: string) => {
-    if (!studentId) {
-      toast({
-        title: "Profile Missing",
-        description: "Student profile not found. Please contact admin.",
-        variant: "destructive",
-      });
-      return;
-    }
-
+    if (!user?.id || !studentId) return;
     setMutatingId(eventId);
     try {
-      const { error } = await supabase
-        .from("event_enrollments")
-        .upsert({ event_id: eventId, student_id: studentId, status: "enrolled" }, { onConflict: "event_id,student_id" });
-
-      if (error) throw error;
-
-      setEnrollments((prev) => {
-        const next = prev.filter((e) => e.event_id !== eventId);
-        next.push({ event_id: eventId, status: "enrolled" });
-        return next;
+      const response = await fetch(`/api/events/${eventId}/enroll`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${localStorage.getItem("kpt_token")}`,
+        },
+        body: JSON.stringify({ studentId: studentId }),
       });
 
-      toast({ title: "Enrolled", description: "You are enrolled for this event." });
-      await refreshEvents();
-    } catch (error) {
+      if (!response.ok) throw new Error("Failed to enroll in event");
+
+      setEnrollments([...enrollments, { event_id: eventId, status: "enrolled" }]);
       toast({
-        title: "Enrollment Failed",
-        description: extractErrorMessage(error, "Could not enroll"),
+        title: "Successfully enrolled",
+        description: "You have been enrolled in this event.",
+      });
+    } catch (error) {
+      console.error("Failed to enroll:", error);
+      toast({
+        title: "Enrollment failed",
+        description: extractErrorMessage(error, "Failed to enroll in event"),
         variant: "destructive",
       });
     } finally {
@@ -171,162 +105,232 @@ export default function StudentEvents() {
     }
   };
 
-  const handleDrop = async (eventId: string) => {
-    if (!studentId) return;
+  const handleUnenroll = async (eventId: string) => {
+    if (!user?.id || !studentId) return;
     setMutatingId(eventId);
     try {
-      const { error } = await supabase
-        .from("event_enrollments")
-        .update({ status: "dropped" })
-        .eq("event_id", eventId)
-        .eq("student_id", studentId);
+      const response = await fetch(`/api/events/${eventId}/enroll`, {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${localStorage.getItem("kpt_token")}`,
+        },
+        body: JSON.stringify({ studentId: studentId }),
+      });
 
-      if (error) throw error;
+      if (!response.ok) throw new Error("Failed to unenroll from event");
 
-      setEnrollments((prev) => prev.map((e) => (e.event_id === eventId ? { ...e, status: "dropped" } : e)));
-      toast({ title: "Dropped", description: "You have dropped this event." });
-      await refreshEvents();
-    } catch (error) {
+      setEnrollments(enrollments.filter((e) => e.event_id !== eventId));
       toast({
-        title: "Drop Failed",
-        description: extractErrorMessage(error, "Could not drop enrollment"),
+        title: "Successfully unenrolled",
+        description: "You have been unenrolled from this event.",
+      });
+    } catch (error) {
+      console.error("Failed to unenroll:", error);
+      toast({
+        title: "Unenrollment failed",
+        description: extractErrorMessage(error, "Failed to unenroll from event"),
         variant: "destructive",
       });
     } finally {
       setMutatingId(null);
+    }
+  };
+
+  const formatDate = (dateString: string) => {
+    return new Date(dateString).toLocaleDateString("en-US", {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+  };
+
+  const isEnrolled = (eventId: string) => {
+    return enrollments.some((e) => e.event_id === eventId);
+  };
+
+  const getEventTypeColor = (type: EventType | null) => {
+    switch (type) {
+      case "academic":
+        return "bg-blue-100 text-blue-800";
+      case "workshop":
+        return "bg-purple-100 text-purple-800";
+      case "sports":
+        return "bg-green-100 text-green-800";
+      case "cultural":
+        return "bg-pink-100 text-pink-800";
+      default:
+        return "bg-gray-100 text-gray-800";
+    }
+  };
+
+  const getStatusBadge = (status: EventStatus) => {
+    switch (status) {
+      case "upcoming":
+        return <Badge variant="secondary">Upcoming</Badge>;
+      case "ongoing":
+        return <Badge className="bg-blue-100 text-blue-800">Ongoing</Badge>;
+      case "completed":
+        return <Badge variant="outline">Completed</Badge>;
+      case "cancelled":
+        return <Badge variant="destructive">Cancelled</Badge>;
+      default:
+        return <Badge variant="outline">Unknown</Badge>;
     }
   };
 
   if (loading) {
     return (
-      <div className="flex justify-center py-12">
-        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+      <div className="space-y-6">
+        <div className="h-8 bg-muted animate-pulse rounded" />
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[...Array(6)].map((_, i) => (
+            <div key={i} className="h-48 bg-muted animate-pulse rounded" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="text-center py-12">
+        <p className="text-muted-foreground">{error}</p>
+        <Button onClick={loadAll} className="mt-4">
+          Try Again
+        </Button>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4">
-      <PageHeader title="Events & Activities" description="Stay updated with academic events and activities" />
+    <div>
+      <PageHeader
+        title="Events & Activities"
+        description="Stay updated with academic events and activities"
+      />
 
-      <div className="grid gap-4">
+      <div className="space-y-6">
+        {/* Category Filter */}
         <Card>
           <CardHeader>
-            <CardTitle>Upcoming Events</CardTitle>
-            <CardDescription>Important events and deadlines</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {upcomingEvents.length === 0 ? (
-              <div className="text-center py-8 text-muted-foreground">
-                <CalendarDays className="mx-auto h-8 w-8 mb-2 opacity-50" />
-                No upcoming events
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {upcomingEvents.map((e) => {
-                  const enrollment = enrollmentByEventId.get(e.id);
-                  const isEnrolled = enrollment?.status === "enrolled" || enrollment?.status === "attended";
-                  const isDropped = enrollment?.status === "dropped";
-                  const isBusy = mutatingId === e.id;
-
-                  return (
-                    <div
-                      key={e.id}
-                      className="rounded-lg border bg-card px-4 py-3 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <div className="font-semibold truncate">{e.title}</div>
-                          <Badge variant="outline" className="capitalize">
-                            {e.event_type || "other"}
-                          </Badge>
-                          <Badge variant="secondary" className="capitalize">
-                            {e.status}
-                          </Badge>
-                          {isEnrolled ? <Badge className="bg-accent text-accent-foreground">Enrolled</Badge> : null}
-                          {isDropped ? <Badge variant="outline">Dropped</Badge> : null}
-                        </div>
-
-                        {e.description ? (
-                          <div className="text-sm text-muted-foreground mt-1 line-clamp-2">{e.description}</div>
-                        ) : null}
-
-                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
-                          <div className="inline-flex items-center gap-1">
-                            <CalendarDays className="h-4 w-4" />
-                            {new Date(e.event_date).toLocaleString()}
-                          </div>
-                          {e.location ? (
-                            <div className="inline-flex items-center gap-1">
-                              <MapPin className="h-4 w-4" />
-                              {e.location}
-                            </div>
-                          ) : null}
-                          <div className="inline-flex items-center gap-1">
-                            <Users className="h-4 w-4" />
-                            {e.enrolled_count ?? 0}
-                            {typeof e.capacity === "number" ? ` / ${e.capacity}` : ""}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        {isEnrolled ? (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={isBusy || enrollment?.status === "attended"}
-                            onClick={() => handleDrop(e.id)}
-                          >
-                            {isBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : "Drop"}
-                          </Button>
-                        ) : (
-                          <Button
-                            size="sm"
-                            className="bg-accent text-accent-foreground hover:bg-accent/90"
-                            disabled={isBusy}
-                            onClick={() => handleEnroll(e.id)}
-                          >
-                            {isBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : "Enroll"}
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Event Categories</CardTitle>
+            <CardTitle className="text-base">Event Categories</CardTitle>
             <CardDescription>Explore events by category</CardDescription>
           </CardHeader>
           <CardContent>
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => setSelectedCategory("all")}>
-                <Badge variant={selectedCategory === "all" ? "default" : "outline"}>All</Badge>
-              </button>
-              <button type="button" onClick={() => setSelectedCategory("academic")}>
-                <Badge variant={selectedCategory === "academic" ? "default" : "outline"}>Academic</Badge>
-              </button>
-              <button type="button" onClick={() => setSelectedCategory("workshop")}>
-                <Badge variant={selectedCategory === "workshop" ? "default" : "outline"}>Workshops</Badge>
-              </button>
-              <button type="button" onClick={() => setSelectedCategory("sports")}>
-                <Badge variant={selectedCategory === "sports" ? "default" : "outline"}>Sports</Badge>
-              </button>
-              <button type="button" onClick={() => setSelectedCategory("cultural")}>
-                <Badge variant={selectedCategory === "cultural" ? "default" : "outline"}>Social</Badge>
-              </button>
-              <button type="button" onClick={() => setSelectedCategory("other")}>
-                <Badge variant={selectedCategory === "other" ? "default" : "outline"}>Other</Badge>
-              </button>
+              {[
+                { value: "all", label: "All" },
+                { value: "academic", label: "Academic" },
+                { value: "workshop", label: "Workshops" },
+                { value: "sports", label: "Sports" },
+                { value: "cultural", label: "Social" },
+                { value: "other", label: "Other" },
+              ].map((category) => (
+                <Button
+                  key={category.value}
+                  variant={selectedCategory === category.value ? "default" : "outline"}
+                  size="sm"
+                  onClick={() => setSelectedCategory(category.value as "all" | EventType)}
+                >
+                  {category.label}
+                </Button>
+              ))}
             </div>
           </CardContent>
         </Card>
+
+        {/* Events Grid */}
+        {filtered.length === 0 ? (
+          <Card>
+            <CardContent className="text-center py-12">
+              <CalendarDays className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
+              <h3 className="text-lg font-semibold mb-2">No upcoming events</h3>
+              <p className="text-muted-foreground">Important events and deadlines</p>
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {filtered.map((event) => (
+              <Card key={event.id} className="hover:shadow-md transition-shadow">
+                <CardHeader>
+                  <div className="flex justify-between items-start">
+                    <div className="flex-1">
+                      <CardTitle className="text-base line-clamp-2">{event.title}</CardTitle>
+                      <div className="flex items-center gap-2 mt-1">
+                        <Badge className={getEventTypeColor(event.event_type)}>
+                          {event.event_type || "Other"}
+                        </Badge>
+                        {getStatusBadge(event.status)}
+                      </div>
+                    </div>
+                    {event.capacity && (
+                      <div className="flex items-center text-sm text-muted-foreground">
+                        <Users className="h-4 w-4 mr-1" />
+                        {event.enrolled_count || 0}/{event.capacity}
+                      </div>
+                    )}
+                  </div>
+                  {event.description && (
+                    <CardDescription className="line-clamp-2 mt-2">
+                      {event.description}
+                    </CardDescription>
+                  )}
+                </CardHeader>
+                <CardContent>
+                  <div className="space-y-2">
+                    <div className="flex items-center text-sm text-muted-foreground">
+                      <CalendarDays className="h-4 w-4 mr-2" />
+                      {formatDate(event.event_date)}
+                    </div>
+                    {event.venue && (
+                      <div className="flex items-center text-sm text-muted-foreground">
+                        <MapPin className="h-4 w-4 mr-2" />
+                        {event.venue}
+                      </div>
+                    )}
+                    {studentId && (
+                      <div className="pt-2">
+                        {isEnrolled(event.id) ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleUnenroll(event.id)}
+                            disabled={mutatingId === event.id}
+                          >
+                            {mutatingId === event.id ? (
+                              <>
+                                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                                Processing...
+                              </>
+                            ) : (
+                              "Unenroll"
+                            )}
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            onClick={() => handleEnroll(event.id)}
+                            disabled={mutatingId === event.id}
+                          >
+                            {mutatingId === event.id ? (
+                              <>
+                                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                                Processing...
+                              </>
+                            ) : (
+                              "Enroll Now"
+                            )}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

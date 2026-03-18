@@ -88,7 +88,15 @@ const StudentAttendance = () => {
       autoTable(doc, {
         startY: afterSummaryY + 16,
         head: [["Date", "Subject", "Status"]],
-        body: attendanceHistory.map((a) => [a.date, `${a.subjectName} (${a.subjectCode})`, a.status]),
+        body: attendanceHistory.map((a) => [
+          new Date(a.date).toLocaleDateString('en-US', { 
+            year: 'numeric', 
+            month: 'short', 
+            day: 'numeric' 
+          }), 
+          `${a.subjectName} (${a.subjectCode})`, 
+          a.status
+        ]),
         styles: { fontSize: 10 },
         headStyles: { fillColor: [59, 130, 246] },
         theme: "grid",
@@ -197,7 +205,13 @@ const StudentAttendance = () => {
             <TableBody>
               {attendanceHistory.map((a) => (
                 <TableRow key={a.id}>
-                  <TableCell className="text-muted-foreground">{a.date}</TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {new Date(a.date).toLocaleDateString('en-US', { 
+                      year: 'numeric', 
+                      month: 'short', 
+                      day: 'numeric' 
+                    })}
+                  </TableCell>
                   <TableCell className="font-medium">{a.subjectName}</TableCell>
                   <TableCell>
                     <Badge variant={a.status === "present" ? "default" : a.status === "leave" ? "secondary" : "destructive"} className="text-xs capitalize">

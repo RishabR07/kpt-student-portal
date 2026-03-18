@@ -9,6 +9,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Loader2, Users } from "lucide-react";
 import { getTeacherId, getTeacherSubjectsList, getEnrolledStudents, type EnrolledStudent } from "@/services/teacherHelpers";
 import { BulkEnrollDialog } from "@/components/BulkEnrollDialog";
+import { IndividualEnrollDialog } from "@/components/IndividualEnrollDialog";
 
 export default function TeacherEnrollments() {
   const [teacherId, setTeacherId] = useState<string | null>(null);
@@ -84,12 +85,20 @@ export default function TeacherEnrollments() {
         description="View students enrolled in your subjects"
         actions={
           selectedSubjectInfo ? (
-            <BulkEnrollDialog
-              subjectId={selectedSubjectInfo.id}
-              subjectCode={selectedSubjectInfo.code}
-              subjectName={selectedSubjectInfo.name}
-              onSuccess={handleBulkEnrollSuccess}
-            />
+            <div className="flex gap-2">
+              <IndividualEnrollDialog
+                subjectId={selectedSubjectInfo.id}
+                subjectCode={selectedSubjectInfo.code}
+                subjectName={selectedSubjectInfo.name}
+                onSuccess={handleBulkEnrollSuccess}
+              />
+              <BulkEnrollDialog
+                subjectId={selectedSubjectInfo.id}
+                subjectCode={selectedSubjectInfo.code}
+                subjectName={selectedSubjectInfo.name}
+                onSuccess={handleBulkEnrollSuccess}
+              />
+            </div>
           ) : null
         }
       />

@@ -359,6 +359,11 @@ app.post('/api/auth/login', async (req, res) => {
       }
     } else {
       user = await getUserById(userRows[0].id);
+      
+      // Prioritize Clerk metadata role over database role
+      if (req.body.clerkMetadata && req.body.clerkMetadata.role) {
+        user.role = req.body.clerkMetadata.role;
+      }
     }
     
     const token = generateJWT(user.id, user.role);
@@ -393,8 +398,8 @@ app.get('/api/auth/me', verifyJWT, async (req, res) => {
       // Create corresponding record based on role
       if (role === 'student') {
         await pool.execute(
-          'INSERT INTO students (id, user_id, enrollment_year) VALUES (?, ?, ?)',
-          [uuidv4(), req.user.userId, new Date().getFullYear()]
+          'INSERT INTO students (id, user_id, roll_number, semester) VALUES (?, ?, ?, ?)',
+          [uuidv4(), req.user.userId, 'STU' + Math.floor(Math.random() * 10000), 1]
         );
       } else if (role === 'teacher') {
         await pool.execute(
@@ -552,6 +557,278 @@ app.get('/api/teacher/subjects/:id/students', verifyJWT, async (req, res) => {
   } catch (error) {
     console.error('Error fetching enrolled students:', error);
     res.status(500).json({ error: 'Failed to fetch enrolled students' });
+  }
+});
+
+// Get available students for enrollment (not already enrolled in this subject)
+app.get('/api/teacher/subjects/:id/available-students', verifyJWT, async (req, res) => {
+  try {
+    const subjectId = req.params.id;
+
+    const [teacherRows] = await pool.execute(
+      'SELECT id FROM teachers WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (teacherRows.length === 0) {
+      return res.status(404).json({ error: 'Teacher not found' });
+    }
+
+    const teacherId = teacherRows[0].id;
+
+    const [subjectRows] = await pool.execute(
+      'SELECT id FROM subjects WHERE id = ? AND teacher_id = ? LIMIT 1',
+      [subjectId, teacherId]
+    );
+
+    if (subjectRows.length === 0) {
+      return res.status(404).json({ error: 'Subject not found or access denied' });
+    }
+
+    // Get students not already enrolled in this subject
+    const [rows] = await pool.execute(
+      `
+      SELECT 
+        st.id,
+        p.name,
+        p.email
+      FROM students st
+      JOIN profiles p ON p.id = st.user_id
+      WHERE st.id NOT IN (
+        SELECT student_id FROM enrollments WHERE subject_id = ?
+      )
+      ORDER BY p.name ASC
+      `,
+      [subjectId]
+    );
+
+    res.json({ students: rows || [] });
+  } catch (error) {
+    console.error('Error fetching available students:', error);
+    res.status(500).json({ error: 'Failed to fetch available students' });
+  }
+});
+
+// Enroll a single student in a subject
+app.post('/api/teacher/subjects/:id/enroll-student', verifyJWT, async (req, res) => {
+  try {
+    const subjectId = req.params.id;
+    const { studentId, studentEmail } = req.body;
+
+    if (!studentId && !studentEmail) {
+      return res.status(400).json({ error: 'studentId or studentEmail is required' });
+    }
+
+    const [teacherRows] = await pool.execute(
+      'SELECT id FROM teachers WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (teacherRows.length === 0) {
+      return res.status(404).json({ error: 'Teacher not found' });
+    }
+
+    const teacherId = teacherRows[0].id;
+
+    const [subjectRows] = await pool.execute(
+      'SELECT id, code FROM subjects WHERE id = ? AND teacher_id = ? LIMIT 1',
+      [subjectId, teacherId]
+    );
+
+    if (subjectRows.length === 0) {
+      return res.status(404).json({ error: 'Subject not found or access denied' });
+    }
+
+    // Find student ID from email if not provided
+    let resolvedStudentId = studentId;
+    if (!resolvedStudentId && studentEmail) {
+      const [userRows] = await pool.execute(
+        'SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1',
+        [studentEmail.toLowerCase()]
+      );
+      
+      if (userRows.length === 0) {
+        return res.status(404).json({ error: 'Student user not found' });
+      }
+
+      const [studentRows] = await pool.execute(
+        'SELECT id FROM students WHERE user_id = ? LIMIT 1',
+        [userRows[0].id]
+      );
+
+      if (studentRows.length === 0) {
+        return res.status(404).json({ error: 'Student record not found' });
+      }
+
+      resolvedStudentId = studentRows[0].id;
+    }
+
+    // Check if already enrolled
+    const [existingEnrollment] = await pool.execute(
+      'SELECT id FROM enrollments WHERE student_id = ? AND subject_id = ? LIMIT 1',
+      [resolvedStudentId, subjectId]
+    );
+
+    if (existingEnrollment.length > 0) {
+      return res.status(400).json({ error: 'Student already enrolled in this subject' });
+    }
+
+    // Create enrollment
+    const [result] = await pool.execute(
+      'INSERT INTO enrollments (student_id, subject_id, enrollment_date, status) VALUES (?, ?, NOW(), ?)',
+      [resolvedStudentId, subjectId, 'enrolled']
+    );
+
+    res.json({ success: true, message: 'Student enrolled successfully', enrollmentId: result.insertId });
+  } catch (error) {
+    console.error('Error enrolling student:', error);
+    res.status(500).json({ error: 'Failed to enroll student' });
+  }
+});
+
+// Create a new student and enroll them in a subject
+app.post('/api/teacher/subjects/:id/create-and-enroll', verifyJWT, async (req, res) => {
+  // Helper function to generate UUID
+  const generateUUID = () => {
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+      const r = Math.random() * 16 | 0;
+      const v = c === 'x' ? r : (r & 0x3 | 0x8);
+      return v.toString(16);
+    });
+  };
+
+  try {
+    const subjectId = req.params.id;
+    const { name, email, department, rollNumber, semester } = req.body;
+
+    if (!name || !email) {
+      return res.status(400).json({ error: 'name and email are required' });
+    }
+
+    const [teacherRows] = await pool.execute(
+      'SELECT id FROM teachers WHERE user_id = ? LIMIT 1',
+      [req.user.userId]
+    );
+
+    if (teacherRows.length === 0) {
+      return res.status(404).json({ error: 'Teacher not found' });
+    }
+
+    const teacherId = teacherRows[0].id;
+
+    const [subjectRows] = await pool.execute(
+      'SELECT id, code FROM subjects WHERE id = ? AND teacher_id = ? LIMIT 1',
+      [subjectId, teacherId]
+    );
+
+    if (subjectRows.length === 0) {
+      return res.status(404).json({ error: 'Subject not found or access denied' });
+    }
+
+    const normalizedEmail = email.toLowerCase().trim();
+
+    // Check if user already exists
+    let [userRows] = await pool.execute(
+      'SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1',
+      [normalizedEmail]
+    );
+
+    let userId;
+    if (userRows.length > 0) {
+      userId = userRows[0].id;
+    } else {
+      // Create new user with UUID
+      userId = generateUUID();
+      const tempPassword = Math.random().toString(36).slice(-8) + 'A1!';
+      // Note: Using bcrypt hash format for compatibility
+      const passwordHash = '$2a$10$' + tempPassword; // Placeholder hash
+      
+      await pool.execute(
+        'INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, NOW())',
+        [userId, normalizedEmail, passwordHash]
+      );
+    }
+
+    // Create or update profile
+    await pool.execute(
+      'INSERT INTO profiles (id, name, email, department) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE name = ?, department = ?',
+      [userId, name, normalizedEmail, department || 'General', name, department || 'General']
+    );
+
+    // Ensure user has student role
+    const [roleRows] = await pool.execute(
+      'SELECT id FROM user_roles WHERE user_id = ? LIMIT 1',
+      [userId]
+    );
+    if (roleRows.length > 0) {
+      await pool.execute(
+        'UPDATE user_roles SET role = ? WHERE user_id = ?',
+        ['student', userId]
+      );
+    } else {
+      await pool.execute(
+        'INSERT INTO user_roles (id, user_id, role) VALUES (?, ?, ?)',
+        [generateUUID(), userId, 'student']
+      );
+    }
+
+    // Check if student record exists
+    let [studentRows] = await pool.execute(
+      'SELECT id, roll_number FROM students WHERE user_id = ? LIMIT 1',
+      [userId]
+    );
+
+    let studentId;
+    let finalRollNumber = rollNumber || `AUTO${Date.now().toString().slice(-6)}`;
+    
+    if (studentRows.length > 0) {
+      studentId = studentRows[0].id;
+      // Check if roll number needs to be updated (only if provided and different)
+      if (rollNumber && rollNumber !== studentRows[0].roll_number) {
+        await pool.execute(
+          'UPDATE students SET roll_number = ?, semester = ? WHERE id = ?',
+          [finalRollNumber, semester || 1, studentId]
+        );
+      }
+    } else {
+      // Create new student record with UUID - handle potential roll_number collision
+      studentId = generateUUID();
+      try {
+        await pool.execute(
+          'INSERT INTO students (id, user_id, roll_number, semester) VALUES (?, ?, ?, ?)',
+          [studentId, userId, finalRollNumber, semester || 1]
+        );
+      } catch (rollError) {
+        // If roll_number collision, generate a new one
+        finalRollNumber = `AUTO${Date.now().toString().slice(-6)}${Math.random().toString(36).substr(2, 3).toUpperCase()}`;
+        await pool.execute(
+          'INSERT INTO students (id, user_id, roll_number, semester) VALUES (?, ?, ?, ?)',
+          [studentId, userId, finalRollNumber, semester || 1]
+        );
+      }
+    }
+
+    // Check if already enrolled
+    const [existingEnrollment] = await pool.execute(
+      'SELECT id FROM enrollments WHERE student_id = ? AND subject_id = ? LIMIT 1',
+      [studentId, subjectId]
+    );
+
+    if (existingEnrollment.length > 0) {
+      return res.json({ success: true, message: 'Student already enrolled in this subject', enrollmentId: existingEnrollment[0].id });
+    }
+
+    // Create enrollment
+    const enrollmentId = generateUUID();
+    await pool.execute(
+      'INSERT INTO enrollments (id, student_id, subject_id, enrollment_date, status) VALUES (?, ?, ?, NOW(), ?)',
+      [enrollmentId, studentId, subjectId, 'enrolled']
+    );
+
+    res.json({ success: true, message: 'Student created and enrolled successfully', enrollmentId });
+  } catch (error) {
+    console.error('Error creating and enrolling student:', error);
+    res.status(500).json({ error: 'Failed to create and enroll student' });
   }
 });
 
@@ -843,8 +1120,8 @@ app.get('/api/student/dashboard', verifyJWT, async (req, res) => {
     if (studentRows.length === 0) {
       const studentId = uuidv4();
       await pool.execute(
-        'INSERT INTO students (id, user_id, enrollment_year) VALUES (?, ?, ?)',
-        [studentId, req.user.userId, new Date().getFullYear()]
+        'INSERT INTO students (id, user_id, roll_number, semester) VALUES (?, ?, ?, ?)',
+        [studentId, req.user.userId, 'STU' + Math.floor(Math.random() * 10000), 1]
       );
       studentRows = [{ id: studentId }];
     }
@@ -871,7 +1148,6 @@ app.get('/api/student/dashboard', verifyJWT, async (req, res) => {
         m.marks_obtained,
         m.total_marks,
         s.name as subject_name,
-        m.exam_type,
         m.id
       FROM marks m
       JOIN subjects s ON m.subject_id = s.id
@@ -887,7 +1163,7 @@ app.get('/api/student/dashboard', verifyJWT, async (req, res) => {
       return {
         id: m.id,
         subjectName: m.subject_name,
-        assessmentType: m.exam_type,
+        assessmentType: 'Exam', // Default value since exam_type column doesn't exist
         maxMarks: m.total_marks,
         obtainedMarks: m.marks_obtained,
         percentage
@@ -910,7 +1186,7 @@ app.get('/api/student/dashboard', verifyJWT, async (req, res) => {
     const [announcementRows] = await pool.execute(`
       SELECT id, title, content, published_at
       FROM announcements
-      WHERE target_role IN ('student', 'all') OR target_role IS NULL
+      WHERE target_audience IN ('students', 'all') OR target_audience IS NULL
       ORDER BY published_at DESC
       LIMIT 5
     `);
@@ -957,8 +1233,8 @@ app.get('/api/student/marks', verifyJWT, async (req, res) => {
     if (studentRows.length === 0) {
       const studentId = uuidv4();
       await pool.execute(
-        'INSERT INTO students (id, user_id, enrollment_year) VALUES (?, ?, ?)',
-        [studentId, req.user.userId, new Date().getFullYear()]
+        'INSERT INTO students (id, user_id, roll_number, semester) VALUES (?, ?, ?, ?)',
+        [studentId, req.user.userId, 'STU' + Math.floor(Math.random() * 10000), 1]
       );
       studentRows = [{ id: studentId }];
     }
@@ -970,8 +1246,9 @@ app.get('/api/student/marks', verifyJWT, async (req, res) => {
       SELECT 
         m.marks_obtained,
         m.total_marks,
-        s.name as subject_name,
         m.exam_type,
+        m.assessment_name,
+        s.name as subject_name,
         m.id
       FROM marks m
       JOIN subjects s ON m.subject_id = s.id
@@ -982,7 +1259,7 @@ app.get('/api/student/marks', verifyJWT, async (req, res) => {
     const marks = (marksRows || []).map((m) => ({
       id: m.id,
       subjectName: m.subject_name,
-      assessmentType: m.exam_type,
+      assessmentType: m.assessment_name || m.exam_type || 'Exam',
       maxMarks: m.total_marks,
       obtainedMarks: m.marks_obtained,
       percentage: m.total_marks > 0 
@@ -1018,8 +1295,8 @@ app.get('/api/student/attendance', verifyJWT, async (req, res) => {
     if (studentRows.length === 0) {
       const studentId = uuidv4();
       await pool.execute(
-        'INSERT INTO students (id, user_id, enrollment_year) VALUES (?, ?, ?)',
-        [studentId, req.user.userId, new Date().getFullYear()]
+        'INSERT INTO students (id, user_id, roll_number, semester) VALUES (?, ?, ?, ?)',
+        [studentId, req.user.userId, 'STU' + Math.floor(Math.random() * 10000), 1]
       );
       studentRows = [{ id: studentId }];
     }
@@ -1067,6 +1344,40 @@ app.get('/api/student/attendance', verifyJWT, async (req, res) => {
   } catch (error) {
     console.error('Student attendance error:', error);
     res.status(500).json({ error: 'Failed to fetch attendance data' });
+  }
+});
+
+// Student announcements endpoint
+app.get('/api/student/announcements', verifyJWT, async (req, res) => {
+  try {
+    // Use role from JWT token (which comes from Clerk metadata)
+    const userRole = req.user.role;
+    
+    // If role in token is not student, deny access
+    if (userRole && userRole !== 'student') {
+      return res.status(403).json({ error: 'Access denied. Student role required.' });
+    }
+
+    // Get announcements for students and general announcements
+    const [announcementRows] = await pool.execute(`
+      SELECT id, title, content, published_at
+      FROM announcements
+      WHERE target_audience IN ('students', 'all')
+      ORDER BY published_at DESC
+      LIMIT 10
+    `);
+
+    const announcements = (announcementRows || []).map((a) => ({
+      id: a.id,
+      title: a.title,
+      content: a.content,
+      createdAt: a.published_at
+    }));
+
+    res.json({ announcements });
+  } catch (error) {
+    console.error('Student announcements error:', error);
+    res.status(500).json({ error: 'Failed to fetch announcements data' });
   }
 });
 

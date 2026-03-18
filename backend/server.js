@@ -122,6 +122,40 @@ async function verifyClerkToken(token) {
   return payload.sub || null;
 }
 
+function normalizeEmail(email) {
+  const value = String(email || '').trim().toLowerCase();
+  return value || null;
+}
+
+function getClerkTokenClaims(token) {
+  const payload = decodeJwtPayloadUnsafe(token);
+  if (!payload) return {};
+
+  const metadata = payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {};
+  const publicMetadata = payload.public_metadata && typeof payload.public_metadata === 'object' ? payload.public_metadata : {};
+  const unsafeMetadata = payload.unsafe_metadata && typeof payload.unsafe_metadata === 'object' ? payload.unsafe_metadata : {};
+
+  const fullName =
+    typeof payload.name === 'string' && payload.name.trim()
+      ? payload.name.trim()
+      : [payload.given_name, payload.family_name].filter(Boolean).join(' ').trim();
+
+  const email = normalizeEmail(
+    payload.email ||
+      payload.email_address ||
+      payload.primary_email_address ||
+      publicMetadata.email ||
+      unsafeMetadata.email ||
+      (Array.isArray(payload.email_addresses) ? payload.email_addresses[0]?.email_address : null)
+  );
+
+  return {
+    email,
+    name: fullName || null,
+    role: metadata.role || publicMetadata.role || null,
+  };
+}
+
 async function fetchClerkUserMetadata(clerkUserId) {
   if (!CLERK_SECRET_KEY) return {};
   try {
@@ -131,36 +165,72 @@ async function fetchClerkUserMetadata(clerkUserId) {
     if (!res.ok) return {};
     const data = await res.json();
     return {
-      role: data.public_metadata?.role || 'student',
-      name: [data.first_name, data.last_name].filter(Boolean).join(' ') || 'User',
-      email: data.email_addresses?.[0]?.email_address || `${clerkUserId}@clerk.local`,
+      role: data.public_metadata?.role || null,
+      name: [data.first_name, data.last_name].filter(Boolean).join(' ').trim() || null,
+      email: normalizeEmail(data.email_addresses?.[0]?.email_address),
     };
   } catch {
     return {};
   }
 }
 
-async function ensureUserFromClerk(clerkUserId) {
+async function resolveClerkIdentity(clerkUserId, token) {
+  const tokenClaims = getClerkTokenClaims(token);
+  const clerkMeta = await fetchClerkUserMetadata(clerkUserId);
+  const email = normalizeEmail(clerkMeta.email || tokenClaims.email);
+  const name = clerkMeta.name || tokenClaims.name || (email ? email.split('@')[0] : 'User');
+  const role = clerkMeta.role || tokenClaims.role || 'student';
+
+  return { email, name, role };
+}
+
+async function ensureUserFromClerk(clerkUserId, clerkIdentity) {
   try {
     const [rows] = await pool.execute('SELECT id FROM users WHERE clerk_user_id = ? LIMIT 1', [clerkUserId]);
     if (rows.length > 0) return rows[0].id;
 
-    // Fetch role & profile from Clerk public metadata
-    const clerkMeta = await fetchClerkUserMetadata(clerkUserId);
-    const role = clerkMeta.role || 'student';
-    const name = clerkMeta.name || 'User';
-    const email = clerkMeta.email || `${clerkUserId}@clerk.local`;
+    const { email, name, role } = clerkIdentity;
+
+    if (email) {
+      const [emailRows] = await pool.execute(
+        'SELECT id, clerk_user_id FROM users WHERE LOWER(email) = ? LIMIT 1',
+        [email]
+      );
+
+      if (emailRows.length > 0) {
+        const existingUser = emailRows[0];
+
+        if (!existingUser.clerk_user_id || existingUser.clerk_user_id === clerkUserId) {
+          if (!existingUser.clerk_user_id) {
+            await pool.execute('UPDATE users SET clerk_user_id = ? WHERE id = ?', [clerkUserId, existingUser.id]);
+            console.log(`[Auth] Linked Clerk user ${clerkUserId} to existing local user ${existingUser.id} via email ${email}`);
+          }
+
+          const [profileRows] = await pool.execute('SELECT id FROM profiles WHERE id = ? LIMIT 1', [existingUser.id]);
+          if (profileRows.length === 0) {
+            await pool.execute('INSERT INTO profiles (id, name, email) VALUES (?, ?, ?)', [existingUser.id, name, email]);
+          } else {
+            await pool.execute('UPDATE profiles SET name = ?, email = ? WHERE id = ?', [name, email, existingUser.id]);
+          }
+
+          return existingUser.id;
+        }
+
+        console.warn(`[Auth] Email ${email} is already linked to a different Clerk user (${existingUser.clerk_user_id}); creating a separate local user for ${clerkUserId}.`);
+      }
+    }
 
     const internalId = uuidv4();
+    const finalEmail = email || `${clerkUserId}@clerk.local`;
 
     await pool.execute(
       'INSERT INTO users (id, email, password_hash, clerk_user_id) VALUES (?, ?, ?, ?)',
-      [internalId, email, 'clerk', clerkUserId]
+      [internalId, finalEmail, 'clerk', clerkUserId]
     );
 
     await pool.execute(
       'INSERT INTO profiles (id, name, email) VALUES (?, ?, ?)',
-      [internalId, name, email]
+      [internalId, name, finalEmail]
     );
 
     await pool.execute(
@@ -168,7 +238,6 @@ async function ensureUserFromClerk(clerkUserId) {
       [uuidv4(), internalId, role]
     );
 
-    // Create role-specific record
     if (role === 'teacher') {
       await pool.execute(
         'INSERT INTO teachers (id, user_id, employee_id) VALUES (?, ?, ?)',
@@ -198,7 +267,6 @@ async function verifyJWT(req, res, next) {
     return res.status(401).json({ error: 'No token provided' });
   }
 
-  // 1) Try our HS256 JWT (legacy)
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
     req.user = decoded;
@@ -207,34 +275,24 @@ async function verifyJWT(req, res, next) {
     // fall through to Clerk
   }
 
-  // 2) Try Clerk JWT
   try {
     const clerkSub = await verifyClerkToken(token);
     if (!clerkSub) return res.status(401).json({ error: 'Invalid token' });
 
-    const internalId = await ensureUserFromClerk(clerkSub);
+    const clerkIdentity = await resolveClerkIdentity(clerkSub, token);
+    const internalId = await ensureUserFromClerk(clerkSub, clerkIdentity);
     const user = await getUserById(internalId);
+    const currentRole = clerkIdentity.role || user?.role || 'student';
 
-    // Try to get role from Clerk Backend API
-    const clerkMetadata = await fetchClerkUserMetadata(clerkSub);
-    let currentRole = clerkMetadata?.role;
+    console.log(`[Auth] Clerk user ${clerkSub} → internal ${internalId}, role: ${currentRole} (email: ${clerkIdentity.email || 'n/a'}, db: ${user?.role || 'n/a'})`);
 
-    // If Clerk Backend API didn't return a role (e.g. no CLERK_SECRET_KEY),
-    // try decoding the JWT payload to read Clerk's public_metadata
-    if (!currentRole) {
-      const jwtPayload = decodeJwtPayloadUnsafe(token);
-      // Clerk session JWTs may include metadata depending on template config
-      currentRole = jwtPayload?.metadata?.role || jwtPayload?.public_metadata?.role;
-    }
-
-    // Fall back to DB role, then default to 'student'
-    if (!currentRole) {
-      currentRole = user?.role || 'student';
-    }
-
-    console.log(`[Auth] Clerk user ${clerkSub} → internal ${internalId}, role: ${currentRole} (clerkAPI: ${clerkMetadata?.role || 'n/a'}, db: ${user?.role || 'n/a'})`);
-
-    req.user = { userId: internalId, role: currentRole, clerkSub };
+    req.user = {
+      userId: internalId,
+      role: currentRole,
+      clerkSub,
+      email: clerkIdentity.email || user?.email || null,
+      name: clerkIdentity.name || null,
+    };
     return next();
   } catch (error) {
     console.error('Auth error:', error);

@@ -273,31 +273,7 @@ async function verifyJWT(req, res, next) {
     req.user = decoded;
     return next();
   } catch {
-    // fall through to Clerk
-  }
-
-  try {
-    const clerkSub = await verifyClerkToken(token);
-    if (!clerkSub) return res.status(401).json({ error: 'Invalid token' });
-
-    const clerkIdentity = await resolveClerkIdentity(clerkSub, token);
-    const internalId = await ensureUserFromClerk(clerkSub, clerkIdentity);
-    const user = await getUserById(internalId);
-    const currentRole = clerkIdentity.role || user?.role || 'student';
-
-    console.log(`[Auth] Clerk user ${clerkSub} → internal ${internalId}, role: ${currentRole} (email: ${clerkIdentity.email || 'n/a'}, db: ${user?.role || 'n/a'})`);
-
-    req.user = {
-      userId: internalId,
-      role: currentRole,
-      clerkSub,
-      email: clerkIdentity.email || user?.email || null,
-      name: clerkIdentity.name || null,
-    };
-    return next();
-  } catch (error) {
-    console.error('Auth error:', error);
-    return res.status(401).json({ error: error?.message || 'Invalid token' });
+    return res.status(401).json({ error: 'Invalid token' });
   }
 }
 

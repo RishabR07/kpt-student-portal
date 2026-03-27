@@ -754,7 +754,7 @@ app.post('/api/teacher/subjects/:id/create-and-enroll', verifyJWT, async (req, r
     } else {
       await pool.execute(
         'INSERT INTO user_roles (id, user_id, role) VALUES (?, ?, ?)',
-        [generateUUID(), userId, 'student']
+        [uuidv4(), userId, 'student']
       );
     }
 
@@ -778,7 +778,7 @@ app.post('/api/teacher/subjects/:id/create-and-enroll', verifyJWT, async (req, r
       }
     } else {
       // Create new student record with UUID - handle potential roll_number collision
-      studentId = generateUUID();
+      studentId = uuidv4();
       try {
         await pool.execute(
           'INSERT INTO students (id, user_id, roll_number, semester) VALUES (?, ?, ?, ?)',
@@ -805,7 +805,7 @@ app.post('/api/teacher/subjects/:id/create-and-enroll', verifyJWT, async (req, r
     }
 
     // Create enrollment
-    const enrollmentId = generateUUID();
+    const enrollmentId = uuidv4();
     await pool.execute(
       'INSERT INTO enrollments (id, student_id, subject_id, enrollment_date, status) VALUES (?, ?, ?, NOW(), ?)',
       [enrollmentId, studentId, subjectId, 'enrolled']

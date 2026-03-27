@@ -726,19 +726,21 @@ app.post('/api/teacher/subjects/:id/create-and-enroll', verifyJWT, async (req, r
     );
 
     let userId;
+    let tempPassword = null;
+    let isNewUser = false;
     if (userRows.length > 0) {
       userId = userRows[0].id;
     } else {
       // Create new user with UUID
-      userId = generateUUID();
-      const tempPassword = Math.random().toString(36).slice(-8) + 'A1!';
-      // Note: Using bcrypt hash format for compatibility
-      const passwordHash = '$2a$10$' + tempPassword; // Placeholder hash
+      userId = uuidv4();
+      tempPassword = Math.random().toString(36).slice(-8) + 'A1!';
+      const passwordHash = await bcrypt.hash(tempPassword, 10);
       
       await pool.execute(
-        'INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, NOW())',
+        'INSERT INTO users (id, email, password_hash, must_change_password, created_at) VALUES (?, ?, ?, 1, NOW())',
         [userId, normalizedEmail, passwordHash]
       );
+      isNewUser = true;
     }
 
     // Create or update profile
@@ -817,7 +819,7 @@ app.post('/api/teacher/subjects/:id/create-and-enroll', verifyJWT, async (req, r
       [enrollmentId, studentId, subjectId, 'enrolled']
     );
 
-    res.json({ success: true, message: 'Student created and enrolled successfully', enrollmentId });
+    res.json({ success: true, message: 'Student created and enrolled successfully', enrollmentId, tempPassword, isNewUser });
   } catch (error) {
     console.error('Error creating and enrolling student:', error);
     res.status(500).json({ error: 'Failed to create and enroll student' });

@@ -2,6 +2,7 @@ const express = require('express');
 const mysql = require('mysql2/promise');
 const cors = require('cors');
 const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
 const { v4: uuidv4 } = require('uuid');
 const fs = require('fs');
 const path = require('path');
@@ -272,31 +273,7 @@ async function verifyJWT(req, res, next) {
     req.user = decoded;
     return next();
   } catch {
-    // fall through to Clerk
-  }
-
-  try {
-    const clerkSub = await verifyClerkToken(token);
-    if (!clerkSub) return res.status(401).json({ error: 'Invalid token' });
-
-    const clerkIdentity = await resolveClerkIdentity(clerkSub, token);
-    const internalId = await ensureUserFromClerk(clerkSub, clerkIdentity);
-    const user = await getUserById(internalId);
-    const currentRole = clerkIdentity.role || user?.role || 'student';
-
-    console.log(`[Auth] Clerk user ${clerkSub} → internal ${internalId}, role: ${currentRole} (email: ${clerkIdentity.email || 'n/a'}, db: ${user?.role || 'n/a'})`);
-
-    req.user = {
-      userId: internalId,
-      role: currentRole,
-      clerkSub,
-      email: clerkIdentity.email || user?.email || null,
-      name: clerkIdentity.name || null,
-    };
-    return next();
-  } catch (error) {
-    console.error('Auth error:', error);
-    return res.status(401).json({ error: error?.message || 'Invalid token' });
+    return res.status(401).json({ error: 'Invalid token' });
   }
 }
 
@@ -322,153 +299,110 @@ app.post('/api/auth/login', async (req, res) => {
     if (!email || !password) {
       return res.status(400).json({ error: 'Email and password required' });
     }
-    
-    // For testing with the subject owner
-    if (email === 'test@teacher.com') {
-      const userId = '8e66d351-fba0-4b75-8b18-d46be50bcdac'; // User ID that owns the subject
-      
-      // Check if user exists
-      const [userRows] = await pool.execute(
-        'SELECT id FROM users WHERE id = ?',
-        [userId]
-      );
-      
-      if (userRows.length === 0) {
-        // Create user with specific ID
-        await pool.execute(
-          'INSERT INTO users (id, email, password_hash, clerk_user_id) VALUES (?, ?, ?, ?)',
-          [userId, email, 'mock-password-hash', 'user_3AsY276SCfWZjXTHIz5iwydj94E']
-        );
-        
-        // Create user role
-        await pool.execute(
-          'INSERT INTO user_roles (id, user_id, role) VALUES (?, ?, ?)',
-          [uuidv4(), userId, 'teacher']
-        );
-      }
-      
-      // Create teacher record if not exists
-      const [teacherRows] = await pool.execute(
-        'SELECT id FROM teachers WHERE user_id = ?',
-        [userId]
-      );
-      
-      if (teacherRows.length === 0) {
-        const teacherId = '3df08d42-09d7-4946-a0ca-9c874fd713f4'; // Teacher ID that owns the subject
-        await pool.execute(
-          'INSERT INTO teachers (id, user_id, department) VALUES (?, ?, ?)',
-          [teacherId, userId, 'Computer Science']
-        );
-      }
-      
-      const token = jwt.sign({ userId }, JWT_SECRET, { expiresIn: '7d' });
-      return res.json({ token, userId });
-    }
-    
-    // For other emails, create new user
-    const userId = uuidv4();
-    
-    // Check if user exists, if not create
+
+    const normalizedEmail = email.trim().toLowerCase();
+
+    // Find user by email
     const [userRows] = await pool.execute(
-      'SELECT id FROM users WHERE email = ?',
-      [email]
+      'SELECT id, password_hash, must_change_password FROM users WHERE LOWER(email) = ? LIMIT 1',
+      [normalizedEmail]
     );
-    
-    let user;
+
     if (userRows.length === 0) {
-      // Create user
-      await pool.execute(
-        'INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)',
-        [userId, email, 'mock-password-hash']
-      );
-      
-      // Determine role based on email
-      let userRole = 'student'; // default to student
-      if (email === 'shettyrishab10@gmail.com') {
-        userRole = 'admin';
-      }
-      
-      // Create user role
-      await pool.execute(
-        'INSERT INTO user_roles (id, user_id, role) VALUES (?, ?, ?)',
-        [uuidv4(), userId, userRole]
-      );
-      
-      // Create corresponding record based on role
-      if (userRole === 'admin') {
-        // Admin users don't need teacher records
-        user = { id: userId, role: 'admin' };
-      } else if (userRole === 'teacher') {
-        // Create teacher
-        await pool.execute(
-          'INSERT INTO teachers (id, user_id, employee_id) VALUES (?, ?, ?)',
-          [uuidv4(), userId, 'EMP' + Math.floor(Math.random() * 10000)]
-        );
-        
-        user = { id: userId, role: 'teacher' };
-      } else {
-        // Create student
-        await pool.execute(
-          'INSERT INTO students (id, user_id, roll_number, semester) VALUES (?, ?, ?, ?)',
-          [uuidv4(), userId, 'ROLL' + Math.floor(Math.random() * 10000), 1]
-        );
-        
-        user = { id: userId, role: 'student' };
-      }
-    } else {
-      user = await getUserById(userRows[0].id);
-      
-      // Prioritize Clerk metadata role over database role
-      if (req.body.clerkMetadata && req.body.clerkMetadata.role) {
-        user.role = req.body.clerkMetadata.role;
-      }
+      return res.status(401).json({ error: 'Invalid email or password' });
     }
-    
-    const token = generateJWT(user.id, user.role);
-    res.json({ success: true, token, user });
+
+    const dbUser = userRows[0];
+
+    // Verify password with bcrypt
+    const passwordValid = await bcrypt.compare(password, dbUser.password_hash);
+    if (!passwordValid) {
+      return res.status(401).json({ error: 'Invalid email or password' });
+    }
+
+    // Get role
+    const [roleRows] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? LIMIT 1',
+      [dbUser.id]
+    );
+    const role = roleRows.length > 0 ? roleRows[0].role : 'student';
+
+    // Get profile
+    const [profileRows] = await pool.execute(
+      'SELECT name, email, department FROM profiles WHERE id = ? LIMIT 1',
+      [dbUser.id]
+    );
+    const profile = profileRows[0] || {};
+
+    const token = generateJWT(dbUser.id, role);
+    const user = {
+      id: dbUser.id,
+      name: profile.name || normalizedEmail.split('@')[0],
+      email: profile.email || normalizedEmail,
+      role,
+      department: profile.department || undefined,
+    };
+
+    res.json({
+      token,
+      user,
+      mustChangePassword: !!dbUser.must_change_password,
+    });
   } catch (error) {
     console.error('Login error:', error);
     res.status(500).json({ error: 'Login failed' });
   }
 });
 
+// Change password endpoint
+app.post('/api/auth/change-password', verifyJWT, async (req, res) => {
+  try {
+    const { newPassword } = req.body;
+    if (!newPassword || newPassword.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters' });
+    }
+
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    await pool.execute(
+      'UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?',
+      [hashedPassword, req.user.userId]
+    );
+
+    res.json({ success: true, message: 'Password updated successfully' });
+  } catch (error) {
+    console.error('Change password error:', error);
+    res.status(500).json({ error: 'Failed to change password' });
+  }
+});
+
 app.get('/api/auth/me', verifyJWT, async (req, res) => {
   try {
-    let user = await getUserById(req.user.userId);
-    if (!user) {
-      // User not found in MySQL, create basic record from JWT payload
-      const email = req.user.email || 'unknown@example.com';
-      const name = req.user.name || email.split('@')[0];
-      
-      // Create user record
-      await pool.execute(
-        'INSERT INTO users (id, email) VALUES (?, ?)',
-        [req.user.userId, email]
-      );
-      
-      // Create role record based on JWT payload or default to student
-      const role = req.user.role || 'student';
-      await pool.execute(
-        'INSERT INTO user_roles (id, user_id, role) VALUES (?, ?, ?)',
-        [uuidv4(), req.user.userId, role]
-      );
-      
-      // Create corresponding record based on role
-      if (role === 'student') {
-        await pool.execute(
-          'INSERT INTO students (id, user_id, roll_number, semester) VALUES (?, ?, ?, ?)',
-          [uuidv4(), req.user.userId, 'STU' + Math.floor(Math.random() * 10000), 1]
-        );
-      } else if (role === 'teacher') {
-        await pool.execute(
-          'INSERT INTO teachers (id, user_id, employee_id) VALUES (?, ?, ?)',
-          [uuidv4(), req.user.userId, 'EMP' + Math.floor(Math.random() * 10000)]
-        );
-      }
-      
-      user = { id: req.user.userId, email, name, role };
+    const [userRows] = await pool.execute(
+      'SELECT u.id, u.email, ur.role FROM users u JOIN user_roles ur ON u.id = ur.user_id WHERE u.id = ?',
+      [req.user.userId]
+    );
+
+    if (userRows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
     }
-    res.json({ user });
+
+    const dbUser = userRows[0];
+
+    const [profileRows] = await pool.execute(
+      'SELECT name, email, department FROM profiles WHERE id = ? LIMIT 1',
+      [dbUser.id]
+    );
+    const profile = profileRows[0] || {};
+
+    res.json({
+      user: {
+        id: dbUser.id,
+        name: profile.name || dbUser.email.split('@')[0],
+        email: profile.email || dbUser.email,
+        role: dbUser.role,
+        department: profile.department || undefined,
+      },
+    });
   } catch (error) {
     console.error('Auth me error:', error);
     res.status(500).json({ error: 'Failed to get user info' });
@@ -746,14 +680,6 @@ app.post('/api/teacher/subjects/:id/enroll-student', verifyJWT, async (req, res)
 
 // Create a new student and enroll them in a subject
 app.post('/api/teacher/subjects/:id/create-and-enroll', verifyJWT, async (req, res) => {
-  // Helper function to generate UUID
-  const generateUUID = () => {
-    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
-      const r = Math.random() * 16 | 0;
-      const v = c === 'x' ? r : (r & 0x3 | 0x8);
-      return v.toString(16);
-    });
-  };
 
   try {
     const subjectId = req.params.id;
@@ -792,19 +718,21 @@ app.post('/api/teacher/subjects/:id/create-and-enroll', verifyJWT, async (req, r
     );
 
     let userId;
+    let tempPassword = null;
+    let isNewUser = false;
     if (userRows.length > 0) {
       userId = userRows[0].id;
     } else {
       // Create new user with UUID
-      userId = generateUUID();
-      const tempPassword = Math.random().toString(36).slice(-8) + 'A1!';
-      // Note: Using bcrypt hash format for compatibility
-      const passwordHash = '$2a$10$' + tempPassword; // Placeholder hash
+      userId = uuidv4();
+      tempPassword = Math.random().toString(36).slice(-8) + 'A1!';
+      const passwordHash = await bcrypt.hash(tempPassword, 10);
       
       await pool.execute(
-        'INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, NOW())',
+        'INSERT INTO users (id, email, password_hash, must_change_password, created_at) VALUES (?, ?, ?, 1, NOW())',
         [userId, normalizedEmail, passwordHash]
       );
+      isNewUser = true;
     }
 
     // Create or update profile
@@ -826,7 +754,7 @@ app.post('/api/teacher/subjects/:id/create-and-enroll', verifyJWT, async (req, r
     } else {
       await pool.execute(
         'INSERT INTO user_roles (id, user_id, role) VALUES (?, ?, ?)',
-        [generateUUID(), userId, 'student']
+        [uuidv4(), userId, 'student']
       );
     }
 
@@ -850,7 +778,7 @@ app.post('/api/teacher/subjects/:id/create-and-enroll', verifyJWT, async (req, r
       }
     } else {
       // Create new student record with UUID - handle potential roll_number collision
-      studentId = generateUUID();
+      studentId = uuidv4();
       try {
         await pool.execute(
           'INSERT INTO students (id, user_id, roll_number, semester) VALUES (?, ?, ?, ?)',
@@ -877,13 +805,13 @@ app.post('/api/teacher/subjects/:id/create-and-enroll', verifyJWT, async (req, r
     }
 
     // Create enrollment
-    const enrollmentId = generateUUID();
+    const enrollmentId = uuidv4();
     await pool.execute(
       'INSERT INTO enrollments (id, student_id, subject_id, enrollment_date, status) VALUES (?, ?, ?, NOW(), ?)',
       [enrollmentId, studentId, subjectId, 'enrolled']
     );
 
-    res.json({ success: true, message: 'Student created and enrolled successfully', enrollmentId });
+    res.json({ success: true, message: 'Student created and enrolled successfully', enrollmentId, tempPassword, isNewUser });
   } catch (error) {
     console.error('Error creating and enrolling student:', error);
     res.status(500).json({ error: 'Failed to create and enroll student' });

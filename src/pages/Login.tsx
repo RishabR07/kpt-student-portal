@@ -1,19 +1,48 @@
-import { useEffect } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { SignIn, useUser } from "@clerk/clerk-react";
 import { useAuth } from "@/contexts/AuthContext";
-import { GraduationCap } from "lucide-react";
+import { GraduationCap, Eye, EyeOff } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { useToast } from "@/hooks/use-toast";
 
 const Login = () => {
-  const { user, isAuthenticated } = useAuth();
-  const { isLoaded } = useUser();
+  const { login, isAuthenticated, user } = useAuth();
   const navigate = useNavigate();
+  const { toast } = useToast();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
 
-  useEffect(() => {
-    if (isAuthenticated && user) {
-      navigate(`/${user.role}`, { replace: true });
+  // Redirect if already authenticated
+  if (isAuthenticated && user) {
+    navigate(`/${user.role}`, { replace: true });
+    return null;
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email || !password) return;
+
+    setIsLoading(true);
+    const result = await login(email, password);
+    setIsLoading(false);
+
+    if (result.error) {
+      toast({ title: "Login Failed", description: result.error, variant: "destructive" });
+      return;
     }
-  }, [isAuthenticated, user, navigate]);
+
+    if (result.mustChangePassword) {
+      navigate("/change-password", { replace: true });
+      return;
+    }
+
+    // Navigate based on role (user is set in context by now)
+  };
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-background p-4">
@@ -27,28 +56,53 @@ const Login = () => {
           <p className="text-sm text-muted-foreground mt-1">Academic Management System</p>
         </div>
 
-        {isLoaded && (
-          <div className="flex justify-center">
-            <SignIn
-              routing="hash"
-              appearance={{
-                elements: {
-                  rootBox: "w-full",
-                  card: "shadow-lg border border-border/50 rounded-xl",
-                  headerTitle: "text-foreground",
-                  headerSubtitle: "text-muted-foreground",
-                  formButtonPrimary: "bg-accent text-accent-foreground hover:bg-accent/90",
-                  formFieldInput: "border-border bg-background text-foreground",
-                  formFieldLabel: "text-foreground",
-                  footerActionLink: "text-accent hover:text-accent/80",
-                },
-              }}
-            />
-          </div>
-        )}
+        <Card>
+          <CardHeader>
+            <CardTitle>Sign In</CardTitle>
+            <CardDescription>Enter your email and password to continue</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="email">Email</Label>
+                <Input
+                  id="email"
+                  type="email"
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="password">Password</Label>
+                <div className="relative">
+                  <Input
+                    id="password"
+                    type={showPassword ? "text" : "password"}
+                    placeholder="••••••••"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    onClick={() => setShowPassword(!showPassword)}
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+              <Button type="submit" className="w-full" disabled={isLoading}>
+                {isLoading ? "Signing in..." : "Sign In"}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
 
         <p className="text-xs text-center text-muted-foreground mt-6">
-          After signing in, an admin must assign your role (student/teacher/admin) in Clerk user metadata.
+          Your credentials are provided by your teacher or administrator.
         </p>
       </div>
     </div>

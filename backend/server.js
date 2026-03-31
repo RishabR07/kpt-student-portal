@@ -1048,14 +1048,24 @@ app.get('/api/teacher/me', verifyJWT, async (req, res) => {
 
 app.get('/api/teacher/dashboard', verifyJWT, async (req, res) => {
   try {
-    // Get teacher record from user_id
-    const [teacherRows] = await pool.execute(
+    // Get teacher record from user_id — auto-create if missing
+    let [teacherRows] = await pool.execute(
       'SELECT id FROM teachers WHERE user_id = ? LIMIT 1',
       [req.user.userId]
     );
 
     if (teacherRows.length === 0) {
-      return res.status(404).json({ error: 'Teacher not found' });
+      if (req.user.role === 'teacher') {
+        const newTeacherId = uuidv4();
+        await pool.execute(
+          'INSERT INTO teachers (id, user_id, employee_id) VALUES (?, ?, ?)',
+          [newTeacherId, req.user.userId, 'EMP' + Math.floor(Math.random() * 10000)]
+        );
+        console.log(`[TeacherDashboard] Auto-created teacher record ${newTeacherId} for user ${req.user.userId}`);
+        teacherRows = [{ id: newTeacherId }];
+      } else {
+        return res.status(404).json({ error: 'Teacher not found' });
+      }
     }
 
     const teacherId = teacherRows[0].id;

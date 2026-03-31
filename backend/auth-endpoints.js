@@ -21,7 +21,15 @@ function setupLoginEndpoint(app, pool) {
     try {
       console.log('🔐 Login attempt:', { body: req.body, headers: req.headers });
       
-      const { email, password } = req.body;
+      // Handle body parsing manually if needed
+      let email, password;
+      if (req.body && typeof req.body === 'object') {
+        email = req.body.email;
+        password = req.body.password;
+      } else {
+        console.log('❌ Invalid request body:', req.body);
+        return res.status(400).json({ error: 'Invalid request format' });
+      }
 
       if (!email || !password) {
         console.log('❌ Missing email or password');
@@ -45,12 +53,17 @@ function setupLoginEndpoint(app, pool) {
       console.log('🔐 User found:', { id: user.id, email: user.email, hasPassword: !!user.password_hash });
 
       // Check password
-      const passwordMatch = await bcrypt.compare(password, user.password_hash);
-      console.log('🔍 Password match:', passwordMatch);
+      try {
+        const passwordMatch = await bcrypt.compare(password, user.password_hash);
+        console.log('🔍 Password match:', passwordMatch);
 
-      if (!passwordMatch) {
-        console.log('❌ Password does not match');
-        return res.status(401).json({ error: 'Invalid email or password' });
+        if (!passwordMatch) {
+          console.log('❌ Password does not match');
+          return res.status(401).json({ error: 'Invalid email or password' });
+        }
+      } catch (bcryptError) {
+        console.error('❌ bcrypt comparison error:', bcryptError);
+        return res.status(500).json({ error: 'Password verification failed' });
       }
 
       // Get user role
@@ -96,7 +109,7 @@ function setupLoginEndpoint(app, pool) {
           id: user.id,
           email: user.email,
           role,
-          needsPasswordChange: !user.password_changed_at,
+          mustChangePassword: !user.password_changed_at,
           teacherInfo // Include teacher info if applicable
         }
       });
@@ -109,23 +122,27 @@ function setupLoginEndpoint(app, pool) {
 
 // Change password endpoint
 function setupChangePasswordEndpoint(app, pool) {
-  app.post('/api/auth/change-password', async (req, res) => {
+  app.post('/api/auth/change-password', verifyJWT, async (req, res) => {
     try {
       const { currentPassword, newPassword } = req.body;
       
-      // Get user from JWT token (will need auth middleware)
+      // Get user from JWT token
       const userId = req.user?.userId;
       if (!userId) {
         return res.status(401).json({ error: 'Authentication required' });
       }
 
-      if (!currentPassword || !newPassword) {
-        return res.status(400).json({ error: 'Current password and new password are required' });
+      if (!newPassword) {
+        return res.status(400).json({ error: 'New password is required' });
       }
 
-      // Get current password hash
+      if (newPassword.length < 6) {
+        return res.status(400).json({ error: 'Password must be at least 6 characters long' });
+      }
+
+      // Get user info including must_change_password flag
       const [userRows] = await pool.execute(
-        'SELECT password_hash FROM users WHERE id = ? LIMIT 1',
+        'SELECT password_hash, must_change_password FROM users WHERE id = ? LIMIT 1',
         [userId]
       );
 
@@ -133,18 +150,29 @@ function setupChangePasswordEndpoint(app, pool) {
         return res.status(404).json({ error: 'User not found' });
       }
 
-      // Verify current password
-      const passwordMatch = await bcrypt.compare(currentPassword, userRows[0].password_hash);
-      if (!passwordMatch) {
-        return res.status(401).json({ error: 'Current password is incorrect' });
+      const user = userRows[0];
+
+      // If user must change password (first-time login), allow without current password
+      if (user.must_change_password) {
+        console.log('Allowing first-time password change without current password');
+      } else {
+        // For regular password changes, verify current password
+        if (!currentPassword) {
+          return res.status(400).json({ error: 'Current password is required' });
+        }
+
+        const passwordMatch = await bcrypt.compare(currentPassword, user.password_hash);
+        if (!passwordMatch) {
+          return res.status(401).json({ error: 'Current password is incorrect' });
+        }
       }
 
       // Hash new password
       const newPasswordHash = await bcrypt.hash(newPassword, 10);
 
-      // Update password
+      // Update password and clear must_change_password flag
       await pool.execute(
-        'UPDATE users SET password_hash = ?, password_changed_at = NOW() WHERE id = ?',
+        'UPDATE users SET password_hash = ?, password_changed_at = NOW(), must_change_password = 0 WHERE id = ?',
         [newPasswordHash, userId]
       );
 

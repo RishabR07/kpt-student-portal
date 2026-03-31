@@ -13,7 +13,7 @@ export interface EnrolledStudent {
  */
 export async function getTeacherId(): Promise<string | null> {
   try {
-    const response = await apiFetch<{ profile: { name: string; email: string }, teacher: { id: string } | null }>("/api/teacher/me");
+    const response = await apiFetch<{ profile: { name: string; email: string; department?: string | null }, teacher: { id: string; employeeId?: string } | null }>("/api/teacher/me");
     
     if (!response.teacher) {
       console.error("No teacher record found for user");

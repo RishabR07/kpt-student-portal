@@ -1020,11 +1020,21 @@ app.get('/api/teacher/me', verifyJWT, async (req, res) => {
       return res.status(404).json({ error: 'Profile not found' });
     }
 
-    // Get teacher record
-    const [teacherRows] = await pool.execute(
+    // Get teacher record — auto-create if user has teacher role but no row
+    let [teacherRows] = await pool.execute(
       'SELECT id FROM teachers WHERE user_id = ? LIMIT 1',
       [req.user.userId]
     );
+
+    if (teacherRows.length === 0 && req.user.role === 'teacher') {
+      const newTeacherId = uuidv4();
+      await pool.execute(
+        'INSERT INTO teachers (id, user_id, employee_id) VALUES (?, ?, ?)',
+        [newTeacherId, req.user.userId, 'EMP' + Math.floor(Math.random() * 10000)]
+      );
+      console.log(`[TeacherMe] Auto-created teacher record ${newTeacherId} for user ${req.user.userId}`);
+      teacherRows = [{ id: newTeacherId }];
+    }
 
     res.json({ 
       profile: rows[0],
